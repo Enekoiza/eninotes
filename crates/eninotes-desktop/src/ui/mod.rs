@@ -1,6 +1,7 @@
 //! The window layout; one module per area.
 
 mod board;
+pub mod capture;
 pub mod dialog;
 pub mod editor;
 mod search;
@@ -60,4 +61,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             .show(ui, |ui| board::show(app, ui));
     });
     dialog::show(app, ui.ctx());
+    capture::poll(app, ui.ctx());
+    capture::show(app, ui.ctx());
 }

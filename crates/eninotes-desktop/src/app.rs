@@ -1,6 +1,10 @@
 //! The state of the app and the actions on it. The views are in `ui`.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use eframe::egui::{Context, ThemePreference, Ui};
 use egui_commonmark::CommonMarkCache;
@@ -10,13 +14,16 @@ use eninotes_core::{
     notebook::Notebook,
     position::Position,
 };
+use global_hotkey::GlobalHotKeyManager;
 use jiff::tz::TimeZone;
 use uuid::Uuid;
 
 use crate::{
+    hotkey,
     store::{Error, Result, SearchHit, Store, Trash},
     strings, transfer,
     ui::{
+        capture::{self, Capture},
         dialog::Dialog,
         editor::{self, Editor, Tab},
         settings,
@@ -43,6 +50,10 @@ pub struct App {
     folder_picker: Box<dyn Fn() -> Option<PathBuf>>,
     /// The outcome of the last export or import.
     pub(crate) notice: Option<String>,
+    pub(crate) capture: Option<Capture>,
+    pub(crate) capture_requested: Arc<AtomicBool>,
+    /// Dropping it would unregister the hotkey.
+    hotkey: Option<GlobalHotKeyManager>,
     /// The notebook on the board.
     pub(crate) notebook: Uuid,
     pub(crate) board: Board,
@@ -82,6 +93,9 @@ impl App {
             theme,
             folder_picker: Box::new(|| rfd::FileDialog::new().pick_folder()),
             notice: None,
+            capture: None,
+            capture_requested: Arc::default(),
+            hotkey: None,
             notebook: inbox,
             board,
             editor: None,
@@ -149,6 +163,38 @@ impl App {
             .map(|r| strings::imported(r.imported, &r.skipped));
         // Some notes may be in even if it stopped half way.
         self.reload();
+    }
+
+    /// Set to ask for the quick capture, as the global hotkey does.
+    pub fn capture_signal(&self) -> Arc<AtomicBool> {
+        self.capture_requested.clone()
+    }
+
+    /// Listens for Ctrl+Alt+N for as long as the app lives.
+    pub fn enable_hotkey(&mut self, ctx: &Context) {
+        match hotkey::register(ctx.clone(), self.capture_signal()) {
+            Ok(manager) => self.hotkey = Some(manager),
+            Err(e) => self.error = Some(format!("{}: {e}", strings::HOTKEY_UNAVAILABLE)),
+        }
+    }
+
+    /// Saves a quick capture to the Inbox; an empty one is just dropped.
+    /// Returns whether the text is safe.
+    pub(crate) fn save_capture(&mut self, title: &str, body: &str) -> bool {
+        if title.is_empty() && body.is_empty() {
+            return true;
+        }
+        let Some(inbox) = self.notebooks.iter().find(|n| n.is_default).map(|n| n.id) else {
+            return false;
+        };
+        self.flush();
+        let saved = self.store.create_note(inbox).and_then(|note| {
+            self.store.update_note(note.id, title, body)?;
+            Ok(())
+        });
+        let saved = self.report(saved).is_some();
+        self.reload();
+        saved
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -439,6 +485,7 @@ impl eframe::App for App {
     // Runs even while the window is minimised, so nothing waits to be saved.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         editor::autosave(self, ctx);
+        capture::poll(self, ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

@@ -13,9 +13,11 @@ fn main() -> eframe::Result {
     eframe::run_native(
         strings::WINDOW_TITLE,
         options,
-        Box::new(|_| {
+        Box::new(|cc| {
             let store = Store::open(&data_dir().join("eninotes.db"))?;
-            Ok(Box::new(App::new(store)?))
+            let mut app = App::new(store)?;
+            app.enable_hotkey(&cc.egui_ctx);
+            Ok(Box::new(app))
         }),
     )
 }

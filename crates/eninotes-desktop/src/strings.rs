@@ -130,3 +130,9 @@ pub fn imported(count: usize, skipped: &[String]) -> String {
     }
     message
 }
+
+pub const CAPTURE: &str = "Captura rápida";
+pub const CAPTURE_TITLE_FIELD: &str = "Título de la captura";
+pub const CAPTURE_BODY_FIELD: &str = "Texto de la captura";
+pub const CAPTURE_HINT: &str = "Se guarda en «Entrada». Ctrl+Intro guarda; Esc descarta.";
+pub const HOTKEY_UNAVAILABLE: &str = "No se ha podido registrar el atajo Ctrl+Alt+N";

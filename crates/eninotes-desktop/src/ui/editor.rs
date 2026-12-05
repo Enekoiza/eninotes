@@ -105,10 +105,7 @@ fn source(editor: &mut Editor, ui: &mut Ui) {
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         let before = editor.body.len();
         let mut refused = false;
-        let mut buffer = Limited {
-            text: &mut editor.body,
-            refused: &mut refused,
-        };
+        let mut buffer = Limited::new(&mut editor.body, &mut refused);
         let body = ui.add(
             TextEdit::multiline(&mut buffer)
                 .id_salt(("body", editor.id))
@@ -133,9 +130,15 @@ fn source(editor: &mut Editor, ui: &mut Ui) {
 }
 
 /// A body that cannot grow past its limit (NFR-17), so it can always be saved.
-struct Limited<'a> {
+pub(super) struct Limited<'a> {
     text: &'a mut String,
     refused: &'a mut bool,
+}
+
+impl<'a> Limited<'a> {
+    pub(super) fn new(text: &'a mut String, refused: &'a mut bool) -> Self {
+        Self { text, refused }
+    }
 }
 
 impl TextBuffer for Limited<'_> {
