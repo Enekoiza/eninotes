@@ -29,3 +29,36 @@ pub fn date_time(timestamp: &str, zone: &TimeZone) -> String {
         time.minute()
     )
 }
+
+pub const NEW_NOTEBOOK: &str = "Nueva libreta";
+pub const NOTEBOOK_NAME: &str = "Nombre de la libreta";
+pub const RENAME: &str = "Cambiar nombre";
+pub const COLOUR: &str = "Color";
+pub const NO_COLOUR: &str = "Sin color";
+pub const DELETE: &str = "Eliminar";
+pub const CONFIRM_DELETE: &str = "Mover a la papelera";
+pub const CANCEL: &str = "Cancelar";
+pub const SAVE: &str = "Guardar";
+pub const MOVE_TO: &str = "Mover a";
+
+/// Notebook colours (FR-NB-07): name and `#RRGGBB`.
+pub const COLOURS: [(&str, &str); 6] = [
+    ("Rojo", "#EF4444"),
+    ("Naranja", "#F97316"),
+    ("Amarillo", "#EAB308"),
+    ("Verde", "#22C55E"),
+    ("Azul", "#3B82F6"),
+    ("Morado", "#A855F7"),
+];
+
+pub fn note_count(count: usize) -> String {
+    if count == 1 {
+        "1 nota".to_owned()
+    } else {
+        format!("{count} notas")
+    }
+}
+
+pub fn confirm_delete_notebook(name: &str) -> String {
+    format!("¿Mover a la papelera la libreta «{name}» y todas sus notas?")
+}

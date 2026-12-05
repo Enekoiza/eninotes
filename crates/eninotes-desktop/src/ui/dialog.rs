@@ -1,0 +1,115 @@
+//! The modal questions: notebook names and confirmations.
+
+use eframe::egui::{Context, Id, Key, Modal, TextEdit, Ui};
+use eninotes_core::notebook::{MAX_NAME_CHARS, Notebook, validate_name};
+use uuid::Uuid;
+
+use crate::{app::App, strings};
+
+pub enum Dialog {
+    /// Creates a notebook, or renames the one with the id.
+    Name {
+        id: Option<Uuid>,
+        name: String,
+        focus: bool,
+    },
+    DeleteNotebook {
+        id: Uuid,
+        name: String,
+    },
+}
+
+impl Dialog {
+    pub fn new_notebook() -> Self {
+        Self::Name {
+            id: None,
+            name: String::new(),
+            focus: true,
+        }
+    }
+
+    pub fn rename(notebook: &Notebook) -> Self {
+        Self::Name {
+            id: Some(notebook.id),
+            name: notebook.name.clone(),
+            focus: true,
+        }
+    }
+
+    pub fn delete_notebook(notebook: &Notebook) -> Self {
+        Self::DeleteNotebook {
+            id: notebook.id,
+            name: notebook.name.clone(),
+        }
+    }
+}
+
+enum Answer {
+    Waiting,
+    Cancelled,
+    Confirmed,
+}
+
+pub fn show(app: &mut App, ctx: &Context) {
+    let Some(mut dialog) = app.dialog.take() else {
+        return;
+    };
+    let modal = Modal::new(Id::unique("dialog")).show(ctx, |ui| match &mut dialog {
+        Dialog::Name { name, focus, .. } => name_field(ui, name, focus),
+        Dialog::DeleteNotebook { name, .. } => {
+            ui.label(strings::confirm_delete_notebook(name));
+            buttons(ui, strings::CONFIRM_DELETE, true)
+        }
+    });
+    let answer = if modal.should_close() {
+        Answer::Cancelled
+    } else {
+        modal.inner
+    };
+    match answer {
+        Answer::Waiting => app.dialog = Some(dialog),
+        Answer::Cancelled => {}
+        Answer::Confirmed => match dialog {
+            Dialog::Name { id: None, name, .. } => app.create_notebook(&name),
+            Dialog::Name {
+                id: Some(id), name, ..
+            } => app.rename_notebook(id, &name),
+            Dialog::DeleteNotebook { id, .. } => app.delete_notebook(id),
+        },
+    }
+}
+
+fn name_field(ui: &mut Ui, name: &mut String, focus: &mut bool) -> Answer {
+    let field = ui.add(
+        TextEdit::singleline(name)
+            .char_limit(MAX_NAME_CHARS)
+            .hint_text(strings::NOTEBOOK_NAME),
+    );
+    ui.ctx()
+        .accesskit_node_builder(field.id, |node| node.set_label(strings::NOTEBOOK_NAME));
+    if std::mem::take(focus) {
+        field.request_focus();
+    }
+    let valid = validate_name(name).is_ok();
+    let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    match buttons(ui, strings::SAVE, valid) {
+        Answer::Waiting if entered && valid => Answer::Confirmed,
+        answer => answer,
+    }
+}
+
+fn buttons(ui: &mut Ui, confirm: &str, enabled: bool) -> Answer {
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(enabled, eframe::egui::Button::new(confirm))
+            .clicked()
+        {
+            Answer::Confirmed
+        } else if ui.button(strings::CANCEL).clicked() {
+            Answer::Cancelled
+        } else {
+            Answer::Waiting
+        }
+    })
+    .inner
+}

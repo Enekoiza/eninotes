@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::{
     store::{Error, Result, Store},
     strings,
+    ui::dialog::Dialog,
 };
 
 const EXCERPT_LINES: usize = 4;
@@ -22,6 +23,9 @@ const EXCERPT_LINES: usize = 4;
 pub struct App {
     pub(crate) store: Store,
     pub(crate) notebooks: Vec<Notebook>,
+    /// Notes per notebook, for the sidebar.
+    pub(crate) counts: HashMap<Uuid, usize>,
+    pub(crate) dialog: Option<Dialog>,
     /// The notebook on the board.
     pub(crate) notebook: Uuid,
     pub(crate) board: Board,
@@ -43,9 +47,12 @@ impl App {
             .ok_or(Error::NotFound)?
             .id;
         let board = Board::new(store.notes(inbox)?);
+        let counts = store.note_counts()?;
         Ok(Self {
             store,
             notebooks,
+            counts,
+            dialog: None,
             notebook: inbox,
             board,
             selected: None,
@@ -91,6 +98,10 @@ impl App {
         if let Some(notebooks) = self.report(notebooks) {
             self.notebooks = notebooks;
         }
+        let counts = self.store.note_counts();
+        if let Some(counts) = self.report(counts) {
+            self.counts = counts;
+        }
         let notes = self.store.notes(self.notebook);
         if let Some(notes) = self.report(notes) {
             self.board = Board::new(notes);
@@ -102,6 +113,7 @@ impl App {
         let created = self.store.create_note(self.notebook);
         if let Some(note) = self.report(created) {
             self.selected = Some(note.id);
+            *self.counts.entry(self.notebook).or_default() += 1;
             self.board.insert(note);
         }
     }
@@ -117,6 +129,62 @@ impl App {
             // The screen must not show an order that was not saved.
             self.reload();
         }
+    }
+
+    pub(crate) fn select_notebook(&mut self, id: Uuid) {
+        if id != self.notebook {
+            self.notebook = id;
+            self.selected = None;
+            self.reload();
+        }
+    }
+
+    pub(crate) fn create_notebook(&mut self, name: &str) {
+        let created = self.store.create_notebook(name);
+        if let Some(notebook) = self.report(created) {
+            self.select_notebook(notebook.id);
+        }
+    }
+
+    pub(crate) fn rename_notebook(&mut self, id: Uuid, name: &str) {
+        let renamed = self.store.rename_notebook(id, name);
+        self.report(renamed);
+        self.reload();
+    }
+
+    pub(crate) fn set_notebook_colour(&mut self, id: Uuid, colour: Option<&str>) {
+        let saved = self.store.set_notebook_color(id, colour);
+        self.report(saved);
+        self.reload();
+    }
+
+    pub(crate) fn move_notebook(&mut self, id: Uuid, gap: usize) {
+        let moved = self.store.move_notebook(id, gap);
+        self.report(moved);
+        self.reload();
+    }
+
+    pub(crate) fn delete_notebook(&mut self, id: Uuid) {
+        let deleted = self.store.delete_notebook(id);
+        if self.report(deleted).is_none() {
+            return;
+        }
+        if self.notebook == id
+            && let Some(inbox) = self.notebooks.iter().find(|n| n.is_default)
+        {
+            self.notebook = inbox.id;
+            self.selected = None;
+        }
+        self.reload();
+    }
+
+    pub(crate) fn move_to_notebook(&mut self, note: Uuid, notebook: Uuid) {
+        let moved = self.store.move_note_to_notebook(note, notebook);
+        self.report(moved);
+        if self.selected == Some(note) && notebook != self.notebook {
+            self.selected = None;
+        }
+        self.reload();
     }
 
     pub(crate) fn note(&self, id: Uuid) -> Option<&Note> {

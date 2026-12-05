@@ -1,7 +1,9 @@
 //! The window layout; one module per area.
 
 mod board;
+pub mod dialog;
 mod preview;
+mod sidebar;
 
 use eframe::egui::{CentralPanel, Panel, ScrollArea, Ui};
 
@@ -18,6 +20,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
         });
     }
+    Panel::left("sidebar").default_size(220.0).show(ui, |ui| {
+        ui.take_available_width();
+        sidebar::show(app, ui);
+    });
     Panel::right("preview").default_size(420.0).show(ui, |ui| {
         // Panels shrink to their content unless it claims the width.
         ui.take_available_width();
@@ -31,4 +37,5 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             .auto_shrink(false)
             .show(ui, |ui| board::show(app, ui));
     });
+    dialog::show(app, ui.ctx());
 }

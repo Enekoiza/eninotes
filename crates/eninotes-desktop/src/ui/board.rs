@@ -46,6 +46,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
 
     let mut clicked = None;
+    let mut move_to = None;
     for index in 0..count {
         let shifted = gap.is_some_and(|gap| index >= gap);
         let rect = slot(index + usize::from(shifted));
@@ -60,6 +61,22 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         if response.drag_started() {
             response.dnd_set_drag_payload(id);
         }
+        let others: Vec<_> = app
+            .notebooks
+            .iter()
+            .filter(|n| n.id != app.notebook)
+            .collect();
+        response.context_menu(|ui| {
+            ui.add_enabled_ui(!others.is_empty(), |ui| {
+                ui.menu_button(strings::MOVE_TO, |ui| {
+                    for notebook in &others {
+                        if ui.button(&notebook.name).clicked() {
+                            move_to = Some((id, notebook.id));
+                        }
+                    }
+                });
+            });
+        });
         if ui.is_rect_visible(rect) {
             let note = note.clone();
             let selected = app.selected == Some(id);
@@ -76,6 +93,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     if clicked.is_some() {
         app.selected = clicked;
+    }
+    if let Some((note, notebook)) = move_to {
+        app.move_to_notebook(note, notebook);
+        // The grid just drawn is out of date.
+        ui.ctx().request_repaint();
+        return;
     }
 
     if let Some(gap) = gap {
