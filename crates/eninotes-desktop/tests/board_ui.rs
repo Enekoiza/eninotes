@@ -1,0 +1,92 @@
+use eframe::egui::{Pos2, vec2};
+use egui_kittest::{Harness, kittest::Queryable};
+use eninotes_core::board::{Board, sample_cards};
+use eninotes_desktop::{app::App, strings};
+
+fn harness(cards: usize) -> Harness<'static, App> {
+    let app = App::new(Board::new(sample_cards(cards)));
+    let mut harness = Harness::builder()
+        .with_size(vec2(1200.0, 800.0))
+        // egui_commonmark draws its copy button with a glyph that only system
+        // fonts have, and the headless harness has none.
+        .allow_missing_glyphs()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    harness.run();
+    harness
+}
+
+fn first_titles(harness: &Harness<'_, App>, count: usize) -> Vec<String> {
+    let cards = harness.state().board().cards();
+    cards.iter().take(count).map(|c| c.title.clone()).collect()
+}
+
+/// A point on the left half of a card: dropping there inserts before it.
+fn left_half(harness: &Harness<'_, App>, title: &str) -> Pos2 {
+    let rect = harness.get_by_label(title).rect();
+    rect.center() - vec2(rect.width() / 4.0, 0.0)
+}
+
+fn start_drag(harness: &mut Harness<'_, App>, from: &str, to: Pos2) {
+    let start = harness.get_by_label(from).rect().center();
+    harness.drag_at(start);
+    harness.step();
+    harness.hover_at(to);
+    harness.step();
+    harness.step();
+}
+
+#[test]
+fn board_holds_200_cards() {
+    let harness = harness(200);
+    assert_eq!(harness.state().board().cards().len(), 200);
+    harness.get_by_label("Nota 1");
+    harness.get_by_label("Nota 200");
+}
+
+#[test]
+fn dragging_a_card_reorders_the_board() {
+    let mut harness = harness(200);
+    let target = left_half(&harness, "Nota 1");
+    start_drag(&mut harness, "Nota 3", target);
+    harness.drop_at(target);
+    harness.run();
+    assert_eq!(
+        first_titles(&harness, 4),
+        ["Nota 3", "Nota 1", "Nota 2", "Nota 4"]
+    );
+}
+
+#[test]
+fn placeholder_is_shown_while_dragging() {
+    let mut harness = harness(20);
+    assert!(harness.query_by_label(strings::DROP_HERE).is_none());
+
+    let target = left_half(&harness, "Nota 2");
+    let slot = harness.get_by_label("Nota 2").rect();
+    start_drag(&mut harness, "Nota 5", target);
+    // The hole opens where the card will land, pushing "Nota 2" along.
+    assert_eq!(harness.get_by_label(strings::DROP_HERE).rect(), slot);
+    assert_ne!(harness.get_by_label("Nota 2").rect(), slot);
+
+    harness.drop_at(target);
+    harness.run();
+    assert!(harness.query_by_label(strings::DROP_HERE).is_none());
+}
+
+#[test]
+fn selected_note_shows_markdown_preview() {
+    let mut harness = harness(20);
+    harness.get_by_label(strings::SELECT_A_NOTE);
+    harness.get_by_label("Nota 1").click();
+    harness.run();
+    assert!(harness.query_by_label(strings::SELECT_A_NOTE).is_none());
+    // The heading is rendered, without its Markdown marker.
+    harness.get_by_label("Nota de ejemplo");
+}
+
+#[test]
+fn preview_panel_keeps_its_width_when_nearly_empty() {
+    let harness = harness(20);
+    let label = harness.get_by_label(strings::SELECT_A_NOTE).rect();
+    assert!(label.left() <= 1200.0 - 400.0, "panel starts at {label:?}");
+}
