@@ -1,8 +1,8 @@
 //! The notebooks: choose, create, edit, reorder and drop notes onto them.
 
 use eframe::egui::{
-    Align2, Color32, DragAndDrop, FontId, Id, Rect, Response, Role, ScrollArea, Sense, Stroke, Ui,
-    WidgetInfo, pos2, vec2,
+    Align2, Color32, DragAndDrop, FontId, Id, Panel, Rect, Response, Role, ScrollArea, Sense,
+    Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 use eninotes_core::notebook::Notebook;
 use uuid::Uuid;
@@ -25,6 +25,15 @@ enum Action {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
+    search_box(app, ui);
+    Panel::bottom("sidebar_actions").show(ui, |ui| {
+        if ui
+            .selectable_label(app.trash.is_some(), strings::TRASH)
+            .clicked()
+        {
+            app.show_trash();
+        }
+    });
     if ui.button(strings::NEW_NOTEBOOK).clicked() {
         app.dialog = Some(Dialog::new_notebook());
     }
@@ -32,6 +41,25 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| list(app, ui));
+}
+
+fn search_box(app: &mut App, ui: &mut Ui) {
+    let field = ui.add(
+        TextEdit::singleline(&mut app.query)
+            .hint_text(strings::SEARCH)
+            .desired_width(f32::INFINITY),
+    );
+    ui.ctx()
+        .accesskit_node_builder(field.id, |n| n.set_label(strings::SEARCH));
+    let mut changed = field.changed();
+    if !app.query.is_empty() {
+        changed |= ui
+            .checkbox(&mut app.only_current, strings::ONLY_THIS_NOTEBOOK)
+            .changed();
+    }
+    if changed {
+        app.search_changed();
+    }
 }
 
 fn list(app: &mut App, ui: &mut Ui) {

@@ -3,7 +3,9 @@
 mod board;
 pub mod dialog;
 pub mod editor;
+mod search;
 mod sidebar;
+mod trash;
 
 use eframe::egui::{CentralPanel, Panel, ScrollArea, Ui};
 
@@ -31,6 +33,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         editor::show(app, ui);
     });
     CentralPanel::default().show(ui, |ui| {
+        if !app.query.is_empty() {
+            search::show(app, ui);
+            return;
+        }
+        if app.trash.is_some() {
+            trash::show(app, ui);
+            return;
+        }
         if ui.button(strings::NEW_NOTE).clicked() {
             app.new_note();
         }

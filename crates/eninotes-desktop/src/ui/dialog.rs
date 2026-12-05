@@ -17,6 +17,7 @@ pub enum Dialog {
         id: Uuid,
         name: String,
     },
+    EmptyTrash,
 }
 
 impl Dialog {
@@ -60,12 +61,20 @@ pub fn show(app: &mut App, ctx: &Context) {
             ui.label(strings::confirm_delete_notebook(name));
             buttons(ui, strings::CONFIRM_DELETE, true)
         }
+        Dialog::EmptyTrash => {
+            ui.label(strings::CONFIRM_EMPTY_TRASH);
+            buttons(ui, strings::DELETE_FOR_GOOD, true)
+        }
     });
     let answer = if modal.should_close() {
         Answer::Cancelled
     } else {
         modal.inner
     };
+    if !matches!(answer, Answer::Waiting) {
+        // What the answer changes is drawn on the next frame.
+        ctx.request_repaint();
+    }
     match answer {
         Answer::Waiting => app.dialog = Some(dialog),
         Answer::Cancelled => {}
@@ -75,6 +84,7 @@ pub fn show(app: &mut App, ctx: &Context) {
                 id: Some(id), name, ..
             } => app.rename_notebook(id, &name),
             Dialog::DeleteNotebook { id, .. } => app.delete_notebook(id),
+            Dialog::EmptyTrash => app.empty_trash(),
         },
     }
 }

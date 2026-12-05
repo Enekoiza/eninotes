@@ -32,6 +32,7 @@ enum Command {
     MoveTo(Uuid, Uuid),
     Pin(Uuid, bool),
     Duplicate(Uuid),
+    Delete(Uuid),
     Step(Uuid, bool),
     Undo,
 }
@@ -104,6 +105,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if ui.button(strings::DUPLICATE).clicked() {
                 command = Some(Command::Duplicate(id));
             }
+            if ui.button(strings::DELETE).clicked() {
+                command = Some(Command::Delete(id));
+            }
             ui.add_enabled_ui(!others.is_empty(), |ui| {
                 ui.menu_button(strings::MOVE_TO, |ui| {
                     for notebook in &others {
@@ -151,6 +155,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             Command::MoveTo(note, notebook) => app.move_to_notebook(note, notebook),
             Command::Pin(note, pinned) => app.set_pinned(note, pinned),
             Command::Duplicate(note) => app.duplicate_note(note),
+            Command::Delete(note) => app.delete_note(note),
             Command::Step(note, down) => app.step_note(note, down),
             Command::Undo => app.undo_move(),
         }

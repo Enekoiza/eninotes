@@ -86,3 +86,26 @@ pub fn copy_title(title: &str) -> String {
     let kept: String = title.chars().take(room).collect();
     format!("{kept}{COPY_SUFFIX}")
 }
+
+pub const SEARCH: &str = "Buscar";
+pub const ONLY_THIS_NOTEBOOK: &str = "Solo en esta libreta";
+pub const NO_RESULTS: &str = "No hay resultados";
+pub const TRASH: &str = "Papelera";
+pub const TRASH_EMPTY: &str = "La papelera está vacía";
+pub const TRASH_HINT: &str = "Los elementos se eliminan definitivamente a los 30 días";
+pub const EMPTY_TRASH: &str = "Vaciar papelera";
+pub const CONFIRM_EMPTY_TRASH: &str = "¿Eliminar definitivamente todo lo que hay en la papelera?";
+pub const DELETE_FOR_GOOD: &str = "Eliminar definitivamente";
+
+pub fn restore(name: &str) -> String {
+    format!("Restaurar «{name}»")
+}
+
+pub fn result_label(title: &str, notebook: &str) -> String {
+    format!("{title}, en {notebook}")
+}
+
+pub fn notebook_in_trash(name: &str, notes: usize) -> String {
+    format!("Libreta «{name}» ({})", note_count(notes))
+}
+pub const RESTORE: &str = "Restaurar";

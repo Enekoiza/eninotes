@@ -14,7 +14,7 @@ use jiff::tz::TimeZone;
 use uuid::Uuid;
 
 use crate::{
-    store::{Error, Result, Store},
+    store::{Error, Result, SearchHit, Store, Trash},
     strings,
     ui::{
         dialog::Dialog,
@@ -30,6 +30,12 @@ pub struct App {
     /// Notes per notebook, for the sidebar.
     pub(crate) counts: HashMap<Uuid, usize>,
     pub(crate) dialog: Option<Dialog>,
+    /// What is typed in the search box; results replace the board while set.
+    pub(crate) query: String,
+    pub(crate) only_current: bool,
+    pub(crate) hits: Vec<SearchHit>,
+    /// Loaded while the trash is on screen.
+    pub(crate) trash: Option<Trash>,
     /// The notebook on the board.
     pub(crate) notebook: Uuid,
     pub(crate) board: Board,
@@ -61,6 +67,10 @@ impl App {
             notebooks,
             counts,
             dialog: None,
+            query: String::new(),
+            only_current: false,
+            hits: Vec::new(),
+            trash: None,
             notebook: inbox,
             board,
             editor: None,
@@ -122,6 +132,71 @@ impl App {
             self.board = Board::new(notes);
             self.excerpts.clear();
         }
+        self.run_search();
+        if self.trash.is_some() {
+            self.load_trash();
+        }
+    }
+
+    fn run_search(&mut self) {
+        let notebook = self.only_current.then_some(self.notebook);
+        let hits = self.store.search(&self.query, notebook);
+        self.hits = self.report(hits).unwrap_or_default();
+    }
+
+    /// The query or its scope changed.
+    pub(crate) fn search_changed(&mut self) {
+        // What was just typed must be findable.
+        self.flush();
+        self.trash = None;
+        self.run_search();
+    }
+
+    pub(crate) fn open_result(&mut self, notebook: Uuid, note: Uuid) {
+        self.query.clear();
+        self.select_notebook(notebook);
+        self.open(note);
+    }
+
+    pub(crate) fn show_trash(&mut self) {
+        self.close_note();
+        self.query.clear();
+        let purged = self.store.purge_expired();
+        self.report(purged);
+        self.load_trash();
+    }
+
+    fn load_trash(&mut self) {
+        let trash = self.store.trash();
+        self.trash = self.report(trash);
+    }
+
+    pub(crate) fn delete_note(&mut self, id: Uuid) {
+        self.undo = None;
+        self.flush();
+        let deleted = self.store.delete_note(id);
+        if self.report(deleted).is_some() && self.selected() == Some(id) {
+            self.editor = None;
+        }
+        self.reload();
+    }
+
+    pub(crate) fn restore_note(&mut self, id: Uuid) {
+        let restored = self.store.restore_note(id);
+        self.report(restored);
+        self.reload();
+    }
+
+    pub(crate) fn restore_notebook(&mut self, id: Uuid) {
+        let restored = self.store.restore_notebook(id);
+        self.report(restored);
+        self.reload();
+    }
+
+    pub(crate) fn empty_trash(&mut self) {
+        let emptied = self.store.empty_trash();
+        self.report(emptied);
+        self.reload();
     }
 
     pub(crate) fn new_note(&mut self) {
@@ -170,6 +245,9 @@ impl App {
         self.excerpts.remove(&id);
         if let Some(editor) = self.editor.as_mut() {
             editor.unsaved = None;
+        }
+        if !self.query.is_empty() {
+            self.run_search();
         }
     }
 
@@ -235,6 +313,8 @@ impl App {
     }
 
     pub(crate) fn select_notebook(&mut self, id: Uuid) {
+        self.trash = None;
+        self.query.clear();
         if id != self.notebook {
             self.close_note();
             self.undo = None;
