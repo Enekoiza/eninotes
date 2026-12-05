@@ -6,7 +6,7 @@ use common::{
     TestStore, sql,
     ui::{UiTest, commands, request_close, start},
 };
-use eframe::egui::{Key, Modifiers, RawInput, ViewportCommand, ViewportEvent, ViewportId};
+use eframe::egui::{Key, Modifiers, RawInput, Shape, ViewportCommand, ViewportEvent, ViewportId};
 use egui_kittest::kittest::Queryable;
 use eninotes_desktop::strings;
 
@@ -221,4 +221,69 @@ fn closing_is_guarded_once_per_frame() {
         .filter(|c| *c == ViewportCommand::CancelClose)
         .count();
     assert_eq!(cancels, 1);
+}
+
+/// Whether the button is drawn filled with the highlight colour.
+fn highlighted(ui: &UiTest, button: &str) -> bool {
+    let rect = ui.get_by_label(button).rect();
+    let colour = ui.ctx.global_style().visuals.selection.bg_fill;
+    ui.output()
+        .shapes
+        .iter()
+        .any(|clipped| match &clipped.shape {
+            Shape::Rect(shape) => {
+                shape.fill == colour
+                    && shape.rect.contains(rect.center())
+                    && (shape.rect.width() - rect.width()).abs() < 4.0
+            }
+            _ => false,
+        })
+}
+
+/// A capture holding some text, on screen.
+fn capturing() -> UiTest {
+    let mut ui = app();
+    press_hotkey(&mut ui);
+    ui.run();
+    type_into(&mut ui, strings::CAPTURE_BODY_FIELD, "idea");
+    ui.run();
+    ui
+}
+
+#[test]
+fn buttons_are_plain_until_closing_is_tried() {
+    let ui = capturing();
+    assert!(!highlighted(&ui, strings::SAVE));
+    assert!(!highlighted(&ui, strings::CANCEL));
+}
+
+#[test]
+fn closing_highlights_save_and_cancel() {
+    let mut ui = capturing();
+    request_close(&mut ui);
+    assert!(highlighted(&ui, strings::SAVE));
+    assert!(highlighted(&ui, strings::CANCEL));
+}
+
+#[test]
+fn a_new_capture_is_not_highlighted() {
+    let mut ui = capturing();
+    request_close(&mut ui);
+    ui.key_press(Key::Escape);
+    ui.run();
+    press_hotkey(&mut ui);
+    ui.run();
+
+    assert!(!highlighted(&ui, strings::SAVE));
+    assert!(!highlighted(&ui, strings::CANCEL));
+}
+
+#[test]
+fn the_highlight_stays_after_blinking() {
+    let mut ui = capturing();
+    request_close(&mut ui);
+    // Steps of 0.25 s: well past the blinking.
+    ui.run_steps(12);
+    assert!(highlighted(&ui, strings::SAVE));
+    assert!(highlighted(&ui, strings::CANCEL));
 }

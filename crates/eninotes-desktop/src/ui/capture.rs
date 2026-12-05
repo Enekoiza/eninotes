@@ -1,12 +1,22 @@
 //! Quick capture into the Inbox, over whatever is on screen.
 
-use std::sync::atomic::Ordering;
+use std::{sync::atomic::Ordering, time::Duration};
 
-use eframe::egui::{Context, Id, Key, Modal, Modifiers, TextEdit, Ui, ViewportCommand};
+use eframe::egui::{Button, Context, Id, Key, Modal, Modifiers, TextEdit, Ui, ViewportCommand};
 use eninotes_core::note::MAX_TITLE_CHARS;
 
 use super::editor::Limited;
 use crate::{app::App, strings};
+
+/// The highlight blinks for this long and then stays...
+const BLINK_SECONDS: f64 = 2.0;
+/// ...on and off this long each.
+const PHASE_SECONDS: f64 = 0.3;
+
+/// Whether the highlight shows, this long after closing was tried.
+fn lit(elapsed: f64) -> bool {
+    elapsed >= BLINK_SECONDS || ((elapsed / PHASE_SECONDS) as u64).is_multiple_of(2)
+}
 
 #[derive(Default)]
 pub struct Capture {
@@ -15,12 +25,36 @@ pub struct Capture {
     focus: bool,
     /// The window goes back to the taskbar afterwards.
     was_minimised: bool,
+    /// Closing was tried: Save and Cancel ask to be chosen.
+    highlight: bool,
+    /// When it was first drawn, which a minimised window delays.
+    highlight_since: Option<f64>,
 }
 
 impl Capture {
     /// Whether closing now would lose something typed.
     pub(crate) fn has_text(&self) -> bool {
         !self.title.is_empty() || !self.body.is_empty()
+    }
+
+    /// Points at the two ways out, as the window cannot close yet.
+    pub(crate) fn highlight_buttons(&mut self) {
+        self.highlight = true;
+        self.highlight_since = None;
+    }
+
+    /// Whether to draw the highlight in this frame.
+    fn highlighted(&mut self, ctx: &Context) -> bool {
+        if !self.highlight {
+            return false;
+        }
+        let now = ctx.input(|i| i.time);
+        let elapsed = now - *self.highlight_since.get_or_insert(now);
+        if elapsed < BLINK_SECONDS {
+            let next = PHASE_SECONDS - elapsed % PHASE_SECONDS;
+            ctx.request_repaint_after(Duration::from_secs_f64(next));
+        }
+        lit(elapsed)
     }
 }
 
@@ -115,14 +149,44 @@ fn form(capture: &mut Capture, ui: &mut Ui) -> Answer {
         ui.colored_label(ui.visuals().error_fg_color, strings::BODY_FULL);
     }
     ui.weak(strings::CAPTURE_HINT);
+    let highlight = capture.highlighted(ui.ctx());
     ui.horizontal(|ui| {
-        if ui.button(strings::SAVE).clicked() {
+        let colour = ui.visuals().selection.bg_fill;
+        let mut button = |label| {
+            let button = Button::new(label);
+            ui.add(if highlight {
+                button.fill(colour)
+            } else {
+                button
+            })
+            .clicked()
+        };
+        if button(strings::SAVE) {
             Answer::Save
-        } else if ui.button(strings::CANCEL).clicked() {
+        } else if button(strings::CANCEL) {
             Answer::Discard
         } else {
             Answer::Waiting
         }
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blinks_and_then_stays_lit() {
+        for (elapsed, expected) in [
+            (0.0, true),
+            (0.35, false),
+            (0.65, true),
+            (0.95, false),
+            (2.1, true),
+            (100.0, true),
+        ] {
+            assert_eq!(lit(elapsed), expected, "at {elapsed} s");
+        }
+    }
 }

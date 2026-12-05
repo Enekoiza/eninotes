@@ -168,6 +168,9 @@ impl App {
             return;
         }
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        if let Some(capture) = self.capture.as_mut().filter(|c| c.has_text()) {
+            capture.highlight_buttons();
+        }
         // The capture is shown on top; the editor is dealt with on the next try.
         if !saved && !capturing && self.dialog.is_none() {
             self.dialog = Some(Dialog::CloseUnsaved);
