@@ -82,6 +82,32 @@ impl Store {
         })
     }
 
+    /// Puts a note at the top of another notebook (FR-NT-06).
+    pub fn move_note_to_notebook(&self, id: Uuid, notebook: Uuid) -> Result<()> {
+        self.run(async {
+            let mut tx = self.pool.begin().await?;
+            require_notebook(&mut tx, notebook).await?;
+            let (from, pinned): (String, bool) = sqlx::query_as(
+                "SELECT notebook_id, pinned FROM notes WHERE id = ? AND deleted_at IS NULL",
+            )
+            .bind(id.to_string())
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Error::NotFound)?;
+            if parse_id(&from)? != notebook {
+                let position = top_position(&mut tx, notebook, pinned).await?;
+                sqlx::query("UPDATE notes SET notebook_id = ?, position = ? WHERE id = ?")
+                    .bind(notebook.to_string())
+                    .bind(position.to_string())
+                    .bind(id.to_string())
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+            }
+            Ok(())
+        })
+    }
+
     /// Writes the positions of the notes a move changed, and nothing else.
     /// The modification time is the text's, so a move leaves it alone.
     pub fn save_positions(&self, board: &Board, changed: &[Uuid]) -> Result<()> {

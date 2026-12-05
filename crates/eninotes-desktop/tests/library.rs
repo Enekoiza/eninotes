@@ -15,9 +15,7 @@ fn creates_and_renames_notebook() {
     assert_eq!(names(&test), ["Entrada", "Trabajo"]);
 
     test.store.rename_notebook(id, "Casa").unwrap();
-    test.store
-        .set_notebook_color(id, Some("#3B82F6"))
-        .unwrap();
+    test.store.set_notebook_color(id, Some("#3B82F6")).unwrap();
     let notebook = test.store.notebooks().unwrap().remove(1);
     assert_eq!(notebook.name, "Casa");
     assert_eq!(notebook.color.as_deref(), Some("#3B82F6"));
