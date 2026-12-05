@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use eframe::egui::{Context, Ui};
+use eframe::egui::{Context, ThemePreference, Ui};
 use egui_commonmark::CommonMarkCache;
 use eninotes_core::{
     board::Board,
@@ -19,10 +19,12 @@ use crate::{
     ui::{
         dialog::Dialog,
         editor::{self, Editor, Tab},
+        settings,
     },
 };
 
 const EXCERPT_LINES: usize = 4;
+const THEME_KEY: &str = "theme";
 
 pub struct App {
     pub(crate) store: Store,
@@ -36,6 +38,7 @@ pub struct App {
     pub(crate) hits: Vec<SearchHit>,
     /// Loaded while the trash is on screen.
     pub(crate) trash: Option<Trash>,
+    pub(crate) theme: ThemePreference,
     /// The notebook on the board.
     pub(crate) notebook: Uuid,
     pub(crate) board: Board,
@@ -62,6 +65,7 @@ impl App {
             .id;
         let board = Board::new(store.notes(inbox)?);
         let counts = store.note_counts()?;
+        let theme = settings::theme_from(store.setting(THEME_KEY)?.as_deref());
         Ok(Self {
             store,
             notebooks,
@@ -71,6 +75,7 @@ impl App {
             only_current: false,
             hits: Vec::new(),
             trash: None,
+            theme,
             notebook: inbox,
             board,
             editor: None,
@@ -106,7 +111,16 @@ impl App {
         self.flush();
     }
 
+    pub(crate) fn set_theme(&mut self, theme: ThemePreference, stored: &str) {
+        self.theme = theme;
+        let saved = self.store.set_setting(THEME_KEY, stored);
+        self.report(saved);
+    }
+
     pub fn show(&mut self, ui: &mut Ui) {
+        if ui.ctx().options(|o| o.theme_preference) != self.theme {
+            ui.ctx().set_theme(self.theme);
+        }
         crate::ui::show(self, ui);
     }
 

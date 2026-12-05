@@ -27,6 +27,7 @@ enum Action {
 pub fn show(app: &mut App, ui: &mut Ui) {
     search_box(app, ui);
     Panel::bottom("sidebar_actions").show(ui, |ui| {
+        super::settings::theme_menu(app, ui);
         if ui
             .selectable_label(app.trash.is_some(), strings::TRASH)
             .clicked()

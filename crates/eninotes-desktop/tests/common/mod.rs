@@ -44,6 +44,12 @@ impl TestStore {
         Self { store, clock, dir }
     }
 
+    /// A store on a folder that has been used before.
+    pub fn at(dir: TempDir, clock: TestClock) -> Self {
+        let store = Self::open(&dir, &clock);
+        Self { store, clock, dir }
+    }
+
     fn open(dir: &TempDir, clock: &TestClock) -> Store {
         Store::open_with_clock(&dir.path().join("eninotes.db"), clock.clock()).expect("open store")
     }

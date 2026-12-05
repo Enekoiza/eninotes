@@ -5,6 +5,7 @@ mod error;
 mod notebooks;
 mod notes;
 mod search;
+mod settings;
 mod trash;
 
 use std::{path::Path, str::FromStr};

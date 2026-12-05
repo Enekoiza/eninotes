@@ -109,3 +109,8 @@ pub fn notebook_in_trash(name: &str, notes: usize) -> String {
     format!("Libreta «{name}» ({})", note_count(notes))
 }
 pub const RESTORE: &str = "Restaurar";
+
+pub const THEME: &str = "Tema";
+pub const THEME_SYSTEM: &str = "Del sistema";
+pub const THEME_LIGHT: &str = "Claro";
+pub const THEME_DARK: &str = "Oscuro";

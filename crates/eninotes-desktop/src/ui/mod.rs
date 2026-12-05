@@ -4,6 +4,7 @@ mod board;
 pub mod dialog;
 pub mod editor;
 mod search;
+pub mod settings;
 mod sidebar;
 mod trash;
 
