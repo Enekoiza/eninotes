@@ -112,3 +112,12 @@ fn a_minimised_window_goes_back_after_capturing() {
     ui.step();
     assert!(commands(&ui).contains(&ViewportCommand::Minimized(true)));
 }
+
+#[test]
+fn hotkey_failure_shows_a_plain_message() {
+    let mut ui = app();
+    ui.state_mut().hotkey_failed();
+    ui.run();
+    // The whole message, with no technical detail appended.
+    ui.get_by_label(strings::HOTKEY_UNAVAILABLE);
+}

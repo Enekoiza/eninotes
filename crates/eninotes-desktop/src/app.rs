@@ -170,11 +170,20 @@ impl App {
         self.capture_requested.clone()
     }
 
-    /// Listens for Ctrl+Alt+N for as long as the app lives.
+    /// Shows that the quick capture hotkey could not be registered.
+    pub fn hotkey_failed(&mut self) {
+        self.error = Some(strings::HOTKEY_UNAVAILABLE.to_owned());
+    }
+
+    /// Listens for Ctrl+Shift+Alt+N for as long as the app lives.
     pub fn enable_hotkey(&mut self, ctx: &Context) {
         match hotkey::register(ctx.clone(), self.capture_signal()) {
             Ok(manager) => self.hotkey = Some(manager),
-            Err(e) => self.error = Some(format!("{}: {e}", strings::HOTKEY_UNAVAILABLE)),
+            Err(e) => {
+                // The detail is for whoever reads the error output.
+                eprintln!("hotkey registration failed: {e}");
+                self.hotkey_failed();
+            }
         }
     }
 
