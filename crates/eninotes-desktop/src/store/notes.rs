@@ -7,6 +7,7 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 use uuid::Uuid;
 
 use super::{Error, Result, Store, parse_id, parse_position};
+use crate::strings;
 
 impl Store {
     /// The notes of a notebook that are not in the trash, in board order.
@@ -108,15 +109,73 @@ impl Store {
         })
     }
 
-    /// Writes the positions of the notes a move changed, and nothing else.
-    /// The modification time is the text's, so a move leaves it alone.
-    pub fn save_positions(&self, board: &Board, changed: &[Uuid]) -> Result<()> {
+    /// Pins or unpins a note, which goes to the top of its new group.
+    pub fn set_pinned(&self, id: Uuid, pinned: bool) -> Result<()> {
         self.run(async {
             let mut tx = self.pool.begin().await?;
-            for note in board.notes().iter().filter(|n| changed.contains(&n.id)) {
+            let original = find(&mut tx, id).await?;
+            if original.pinned != pinned {
+                let position = top_position(&mut tx, original.notebook_id, pinned).await?;
+                sqlx::query("UPDATE notes SET pinned = ?, position = ? WHERE id = ?")
+                    .bind(pinned)
+                    .bind(position.to_string())
+                    .bind(id.to_string())
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+            }
+            Ok(())
+        })
+    }
+
+    /// A copy placed right after the original (FR-NT-08).
+    pub fn duplicate_note(&self, id: Uuid) -> Result<Uuid> {
+        let copy = Uuid::now_v7();
+        let now = self.now();
+        self.run(async {
+            let mut tx = self.pool.begin().await?;
+            let original = find(&mut tx, id).await?;
+            let next: Option<String> = sqlx::query_scalar(
+                "SELECT position FROM notes
+                 WHERE notebook_id = ? AND pinned = ? AND position > ? AND deleted_at IS NULL
+                 ORDER BY position LIMIT 1",
+            )
+            .bind(original.notebook_id.to_string())
+            .bind(original.pinned)
+            .bind(original.position.to_string())
+            .fetch_optional(&mut *tx)
+            .await?;
+            let next = next.as_deref().map(parse_position).transpose()?;
+            let position = Position::between(Some(&original.position), next.as_ref())
+                .expect("the next key is strictly greater");
+            sqlx::query(
+                "INSERT INTO notes
+                     (id, notebook_id, title, body, position, pinned, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(copy.to_string())
+            .bind(original.notebook_id.to_string())
+            .bind(strings::copy_title(&original.title))
+            .bind(&original.body)
+            .bind(position.to_string())
+            .bind(original.pinned)
+            .bind(&now)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(copy)
+        })
+    }
+
+    /// Puts notes back at the given positions.
+    pub fn set_positions(&self, positions: &[(Uuid, Position)]) -> Result<()> {
+        self.run(async {
+            let mut tx = self.pool.begin().await?;
+            for (id, position) in positions {
                 sqlx::query("UPDATE notes SET position = ? WHERE id = ?")
-                    .bind(note.position.to_string())
-                    .bind(note.id.to_string())
+                    .bind(position.to_string())
+                    .bind(id.to_string())
                     .execute(&mut *tx)
                     .await?;
             }
@@ -124,6 +183,30 @@ impl Store {
             Ok(())
         })
     }
+
+    /// Writes the positions of the notes a move changed, and nothing else.
+    /// The modification time is the text's, so a move leaves it alone.
+    pub fn save_positions(&self, board: &Board, changed: &[Uuid]) -> Result<()> {
+        let positions: Vec<_> = board
+            .notes()
+            .iter()
+            .filter(|n| changed.contains(&n.id))
+            .map(|n| (n.id, n.position.clone()))
+            .collect();
+        self.set_positions(&positions)
+    }
+}
+
+async fn find(db: &mut SqliteConnection, id: Uuid) -> Result<Note> {
+    let row = sqlx::query(
+        "SELECT id, notebook_id, position, title, body, pinned, updated_at FROM notes
+         WHERE id = ? AND deleted_at IS NULL",
+    )
+    .bind(id.to_string())
+    .fetch_optional(db)
+    .await?
+    .ok_or(Error::NotFound)?;
+    note(&row)
 }
 
 pub(super) async fn require_notebook(db: &mut SqliteConnection, notebook: Uuid) -> Result<()> {

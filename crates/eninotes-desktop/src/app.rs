@@ -8,6 +8,7 @@ use eninotes_core::{
     board::Board,
     note::{Note, excerpt},
     notebook::Notebook,
+    position::Position,
 };
 use jiff::tz::TimeZone;
 use uuid::Uuid;
@@ -35,6 +36,8 @@ pub struct App {
     /// The note open in the right panel.
     pub(crate) editor: Option<Editor>,
     pub(crate) tab: Tab,
+    /// Where the notes of the last move were, for Ctrl+Z (FR-RO-06).
+    undo: Option<Vec<(Uuid, Position)>>,
     pub(crate) time_zone: TimeZone,
     pub(crate) markdown: CommonMarkCache,
     /// Card excerpts, worked out when a card is first drawn.
@@ -62,6 +65,7 @@ impl App {
             board,
             editor: None,
             tab: Tab::default(),
+            undo: None,
             time_zone: TimeZone::system(),
             markdown: CommonMarkCache::default(),
             excerpts: HashMap::new(),
@@ -171,10 +175,22 @@ impl App {
 
     /// Drops a note into a gap of the board and saves the new order.
     pub(crate) fn move_note(&mut self, id: Uuid, gap: usize) {
+        let before: Vec<_> = self
+            .board
+            .notes()
+            .iter()
+            .map(|n| (n.id, n.position.clone()))
+            .collect();
         let changed = self.board.move_note(id, gap);
         if changed.is_empty() {
             return;
         }
+        self.undo = Some(
+            before
+                .into_iter()
+                .filter(|(id, _)| changed.contains(id))
+                .collect(),
+        );
         let saved = self.store.save_positions(&self.board, &changed);
         if self.report(saved).is_none() {
             // The screen must not show an order that was not saved.
@@ -182,9 +198,46 @@ impl App {
         }
     }
 
+    /// Moves a note one place up or down (FR-RO-05).
+    pub(crate) fn step_note(&mut self, id: Uuid, down: bool) {
+        if let Some(index) = self.board.notes().iter().position(|n| n.id == id) {
+            // Gaps are counted with the note still in place.
+            let gap = if down {
+                index + 2
+            } else {
+                index.saturating_sub(1)
+            };
+            self.move_note(id, gap);
+        }
+    }
+
+    pub(crate) fn undo_move(&mut self) {
+        if let Some(positions) = self.undo.take() {
+            let restored = self.store.set_positions(&positions);
+            self.report(restored);
+            self.reload();
+        }
+    }
+
+    pub(crate) fn set_pinned(&mut self, id: Uuid, pinned: bool) {
+        self.undo = None;
+        self.flush();
+        let saved = self.store.set_pinned(id, pinned);
+        self.report(saved);
+        self.reload();
+    }
+
+    pub(crate) fn duplicate_note(&mut self, id: Uuid) {
+        self.flush();
+        let copied = self.store.duplicate_note(id);
+        self.report(copied);
+        self.reload();
+    }
+
     pub(crate) fn select_notebook(&mut self, id: Uuid) {
         if id != self.notebook {
             self.close_note();
+            self.undo = None;
             self.notebook = id;
             self.reload();
         }
@@ -231,6 +284,7 @@ impl App {
     }
 
     pub(crate) fn move_to_notebook(&mut self, note: Uuid, notebook: Uuid) {
+        self.undo = None;
         self.flush();
         let moved = self.store.move_note_to_notebook(note, notebook);
         if self.report(moved).is_some()

@@ -1,4 +1,5 @@
 //! Every user-facing string (es-ES, NFR-13), kept in one place.
+use eninotes_core::note::MAX_TITLE_CHARS;
 use jiff::{Timestamp, tz::TimeZone};
 
 pub const WINDOW_TITLE: &str = "Eninotes";
@@ -69,3 +70,19 @@ pub const TITLE_FIELD: &str = "Título";
 pub const BODY_FIELD: &str = "Texto en Markdown";
 pub const BODY_NEAR_LIMIT: &str = "La nota está cerca del límite de 1 MB";
 pub const BODY_FULL: &str = "La nota ha llegado al límite de 1 MB: no cabe ese texto";
+
+pub const PIN: &str = "Fijar";
+pub const UNPIN: &str = "Dejar de fijar";
+pub const PINNED: &str = "Fijada";
+pub const DUPLICATE: &str = "Duplicar";
+const COPY_SUFFIX: &str = " (copia)";
+
+/// The title of a duplicate, kept within the title limit.
+pub fn copy_title(title: &str) -> String {
+    if title.is_empty() {
+        return String::new();
+    }
+    let room = MAX_TITLE_CHARS - COPY_SUFFIX.chars().count();
+    let kept: String = title.chars().take(room).collect();
+    format!("{kept}{COPY_SUFFIX}")
+}
