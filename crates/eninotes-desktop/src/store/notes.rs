@@ -1,0 +1,141 @@
+use eninotes_core::{
+    board::Board,
+    note::{BodySize, Note, body_size, validate_title},
+    position::Position,
+};
+use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
+use uuid::Uuid;
+
+use super::{Error, Result, Store, parse_id, parse_position};
+
+impl Store {
+    /// The notes of a notebook that are not in the trash, in board order.
+    pub fn notes(&self, notebook: Uuid) -> Result<Vec<Note>> {
+        self.run(async {
+            let rows = sqlx::query(
+                "SELECT id, notebook_id, position, title, body, pinned, updated_at FROM notes
+                 WHERE notebook_id = ? AND deleted_at IS NULL
+                 ORDER BY pinned DESC, position, id",
+            )
+            .bind(notebook.to_string())
+            .fetch_all(&self.pool)
+            .await?;
+            rows.iter().map(note).collect()
+        })
+    }
+
+    /// An empty note at the top of the notebook (FR-NT-01).
+    pub fn create_note(&self, notebook: Uuid) -> Result<Note> {
+        let id = Uuid::now_v7();
+        let now = self.now();
+        self.run(async {
+            let mut tx = self.pool.begin().await?;
+            require_notebook(&mut tx, notebook).await?;
+            let position = top_position(&mut tx, notebook, false).await?;
+            sqlx::query(
+                "INSERT INTO notes
+                     (id, notebook_id, title, body, position, created_at, updated_at)
+                 VALUES (?, ?, '', '', ?, ?, ?)",
+            )
+            .bind(id.to_string())
+            .bind(notebook.to_string())
+            .bind(position.to_string())
+            .bind(&now)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(Note {
+                id,
+                notebook_id: notebook,
+                position,
+                title: String::new(),
+                body: String::new(),
+                pinned: false,
+                updated_at: now.clone(),
+            })
+        })
+    }
+
+    /// Saves the text of a note and returns its new modification time.
+    pub fn update_note(&self, id: Uuid, title: &str, body: &str) -> Result<String> {
+        validate_title(title).map_err(|_| Error::TitleTooLong)?;
+        if body_size(body) == BodySize::TooLarge {
+            return Err(Error::BodyTooLarge);
+        }
+        let now = self.now();
+        self.run(async {
+            let done = sqlx::query(
+                "UPDATE notes SET title = ?, body = ?, updated_at = ?
+                 WHERE id = ? AND deleted_at IS NULL",
+            )
+            .bind(title)
+            .bind(body)
+            .bind(&now)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+            if done.rows_affected() == 0 {
+                return Err(Error::NotFound);
+            }
+            Ok(now.clone())
+        })
+    }
+
+    /// Writes the positions of the notes a move changed, and nothing else.
+    /// The modification time is the text's, so a move leaves it alone.
+    pub fn save_positions(&self, board: &Board, changed: &[Uuid]) -> Result<()> {
+        self.run(async {
+            let mut tx = self.pool.begin().await?;
+            for note in board.notes().iter().filter(|n| changed.contains(&n.id)) {
+                sqlx::query("UPDATE notes SET position = ? WHERE id = ?")
+                    .bind(note.position.to_string())
+                    .bind(note.id.to_string())
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+}
+
+pub(super) async fn require_notebook(db: &mut SqliteConnection, notebook: Uuid) -> Result<()> {
+    sqlx::query("SELECT 1 FROM notebooks WHERE id = ? AND deleted_at IS NULL")
+        .bind(notebook.to_string())
+        .fetch_optional(db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    Ok(())
+}
+
+/// The key that puts a note first among the pinned or unpinned notes.
+pub(super) async fn top_position(
+    db: &mut SqliteConnection,
+    notebook: Uuid,
+    pinned: bool,
+) -> Result<Position> {
+    let first: Option<String> = sqlx::query_scalar(
+        "SELECT position FROM notes
+         WHERE notebook_id = ? AND pinned = ? AND deleted_at IS NULL
+         ORDER BY position LIMIT 1",
+    )
+    .bind(notebook.to_string())
+    .bind(pinned)
+    .fetch_optional(db)
+    .await?;
+    let first = first.as_deref().map(parse_position).transpose()?;
+    Ok(Position::between(None, first.as_ref()).expect("an open lower bound always has room"))
+}
+
+pub(super) fn note(row: &SqliteRow) -> Result<Note> {
+    Ok(Note {
+        id: parse_id(row.try_get("id")?)?,
+        notebook_id: parse_id(row.try_get("notebook_id")?)?,
+        position: parse_position(row.try_get("position")?)?,
+        title: row.try_get("title")?,
+        body: row.try_get("body")?,
+        pinned: row.try_get("pinned")?,
+        updated_at: row.try_get("updated_at")?,
+    })
+}

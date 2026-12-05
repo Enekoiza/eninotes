@@ -36,26 +36,26 @@ impl Board {
     }
 
     /// Moves a card into the gap before the card currently at `gap`;
-    /// `gap == len` appends. Returns whether anything changed. A note stays
+    /// `gap == len` appends. Returns the ids of the notes whose position changed,
+    /// or none if the note stayed where it was. A note stays
     /// among the pinned or unpinned notes, whichever it belongs to.
     ///
     /// Only the moved card gets a new position (FR-RO-03), except when it lands
     /// between cards sharing one key (two offline PCs): no key fits there, so
     /// the tied cards after the gap are re-keyed too.
-    pub fn move_note(&mut self, id: Uuid, gap: usize) -> bool {
+    pub fn move_note(&mut self, id: Uuid, gap: usize) -> Vec<Uuid> {
         let Some(from) = self.notes.iter().position(|c| c.id == id) else {
-            return false;
+            return Vec::new();
         };
         let group = self.group(self.notes[from].pinned);
         let gap = gap.clamp(group.start, group.end);
         let to = if gap > from { gap - 1 } else { gap };
         if to == from {
-            return false;
+            return Vec::new();
         }
         let note = self.notes.remove(from);
         self.notes.insert(to, note);
-        self.rekey(to);
-        true
+        self.rekey(to)
     }
 
     /// The indexes of the pinned or of the unpinned notes.
@@ -69,7 +69,7 @@ impl Board {
     }
 
     /// Gives `cards[at]`, and any card tied with its left neighbour, fresh keys.
-    fn rekey(&mut self, at: usize) {
+    fn rekey(&mut self, at: usize) -> Vec<Uuid> {
         // Keys are only compared within a group.
         let group = self.group(self.notes[at].pinned);
         let mut lower = (at > group.start).then(|| self.notes[at - 1].position.clone());
@@ -82,6 +82,7 @@ impl Board {
                 .expect("upper bound sorts after every new key");
             lower = Some(note.position.clone());
         }
+        self.notes[at..end].iter().map(|n| n.id).collect()
     }
 }
 
@@ -204,7 +205,7 @@ mod tests {
             ("a", 4, "bcda"),
         ] {
             let mut board = board(&["a", "b", "c", "d"]);
-            assert!(board.move_note(id_of(&board, title), gap));
+            assert!(!board.move_note(id_of(&board, title), gap).is_empty());
             assert_eq!(titles(&board), expected, "{title} into gap {gap}");
         }
     }
@@ -225,9 +226,9 @@ mod tests {
         let mut board = board(&["a", "b", "c"]);
         let before = board.notes().to_vec();
         let b = id_of(&board, "b");
-        assert!(!board.move_note(b, 1));
-        assert!(!board.move_note(b, 2));
-        assert!(!board.move_note(Uuid::from_u128(99), 0));
+        assert!(board.move_note(b, 1).is_empty());
+        assert!(board.move_note(b, 2).is_empty());
+        assert!(board.move_note(Uuid::from_u128(99), 0).is_empty());
         assert_eq!(board.notes(), before);
     }
 
@@ -241,7 +242,7 @@ mod tests {
             card(4, &k[1], "d"),
             card(5, &k[2], "e"),
         ]);
-        assert!(board.move_note(Uuid::from_u128(5), 1));
+        assert!(!board.move_note(Uuid::from_u128(5), 1).is_empty());
         assert_eq!(titles(&board), "aebcd");
         // Only the moved card and the ones tied with its left neighbour change.
         assert_eq!(board.notes()[0].position, k[0]);
@@ -272,9 +273,9 @@ mod tests {
     fn move_is_clamped_to_its_group() {
         // Shown as "cdab": c and d are pinned and have the larger keys.
         let mut board = pinned_board(&["a", "b", "c", "d"], &["c", "d"]);
-        assert!(board.move_note(id_of(&board, "c"), 4));
+        assert!(!board.move_note(id_of(&board, "c"), 4).is_empty());
         assert_eq!(titles(&board), "dcab");
-        assert!(board.move_note(id_of(&board, "b"), 0));
+        assert!(!board.move_note(id_of(&board, "b"), 0).is_empty());
         assert_eq!(titles(&board), "dcba");
         // The keys still reproduce this order after a reload.
         assert_eq!(titles(&Board::new(board.notes().to_vec())), "dcba");
