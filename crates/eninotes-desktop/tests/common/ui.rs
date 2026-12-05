@@ -2,7 +2,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-use eframe::egui::vec2;
+use eframe::egui::{ViewportCommand, ViewportEvent, ViewportId, vec2};
 use egui_kittest::Harness;
 use eninotes_desktop::app::App;
 use jiff::tz::TimeZone;
@@ -67,4 +67,21 @@ pub fn with_notes(count: usize) -> UiTest {
         test.note(inbox, &format!("Nota {number}"), &body);
     }
     start(test)
+}
+
+/// What the last frame asked of the window.
+pub fn commands(ui: &UiTest) -> Vec<ViewportCommand> {
+    let output = ui.output().viewport_output.values();
+    output.flat_map(|v| v.commands.clone()).collect()
+}
+
+/// What the close button of the window does, then one frame.
+pub fn request_close(ui: &mut UiTest) {
+    ui.input_mut()
+        .viewports
+        .entry(ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(ViewportEvent::Close);
+    ui.step();
 }

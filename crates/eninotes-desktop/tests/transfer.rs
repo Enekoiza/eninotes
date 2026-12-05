@@ -2,7 +2,7 @@ mod common;
 
 use std::fs;
 
-use common::{TestStore, ui::start};
+use common::{TestStore, sql, ui::start};
 use egui_kittest::kittest::Queryable;
 use eninotes_core::note::MAX_BODY_BYTES;
 use eninotes_desktop::{strings, transfer};
@@ -117,4 +117,25 @@ fn export_all_from_the_sidebar() {
 
     assert_eq!(read(out.path().join("Entrada/Uno.md")), "uno");
     ui.get_by_label(&strings::exported(1));
+}
+
+#[test]
+fn a_failed_import_leaves_no_empty_note() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    sql(
+        test.dir.path(),
+        "CREATE TRIGGER full_disk BEFORE INSERT ON notes WHEN NEW.body <> ''
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    );
+    sql(
+        test.dir.path(),
+        "CREATE TRIGGER full_disk_update BEFORE UPDATE OF body ON notes WHEN NEW.body <> ''
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    );
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("a.md"), "texto").unwrap();
+
+    assert!(transfer::import(&test.store, inbox, folder.path()).is_err());
+    assert!(test.store.notes(inbox).unwrap().is_empty());
 }

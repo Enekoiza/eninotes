@@ -124,8 +124,7 @@ pub fn import(store: &Store, notebook: Uuid, folder: &Path) -> Result<ImportRepo
         };
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
         let title: String = stem.chars().take(MAX_TITLE_CHARS).collect();
-        let note = store.create_note(notebook)?;
-        store.update_note(note.id, &title, &body)?;
+        store.create_note_with(notebook, &title, &body)?;
         report.imported += 1;
     }
     report.skipped.reverse();

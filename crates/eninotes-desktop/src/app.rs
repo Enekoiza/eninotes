@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-use eframe::egui::{Context, ThemePreference, Ui};
+use eframe::egui::{Context, ThemePreference, Ui, ViewportCommand};
 use egui_commonmark::CommonMarkCache;
 use eninotes_core::{
     board::Board,
@@ -39,6 +39,8 @@ pub struct App {
     /// Notes per notebook, for the sidebar.
     pub(crate) counts: HashMap<Uuid, usize>,
     pub(crate) dialog: Option<Dialog>,
+    /// The user chose to close although the open note could not be saved.
+    pub(crate) close_anyway: bool,
     /// What is typed in the search box; results replace the board while set.
     pub(crate) query: String,
     pub(crate) only_current: bool,
@@ -86,6 +88,7 @@ impl App {
             notebooks,
             counts,
             dialog: None,
+            close_anyway: false,
             query: String::new(),
             only_current: false,
             hits: Vec::new(),
@@ -129,6 +132,29 @@ impl App {
     /// Writes anything still unsaved; called when the app closes.
     pub fn close(&mut self) {
         self.flush();
+    }
+
+    /// Keeps the window open while closing would lose text.
+    pub(crate) fn guard_close(&mut self, ctx: &Context) {
+        if self.close_anyway || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        let capturing = self.capture.as_ref().is_some_and(Capture::has_text);
+        let saved = self.flush();
+        if saved && !capturing {
+            return;
+        }
+        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        // The capture is shown on top; the editor is dealt with on the next try.
+        if !saved && !capturing && self.dialog.is_none() {
+            self.dialog = Some(Dialog::CloseUnsaved);
+        }
+        // Minimised, nothing would be drawn to answer.
+        if ctx.input(|i| i.viewport().minimized) == Some(true) {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        ctx.request_repaint();
     }
 
     pub(crate) fn set_theme(&mut self, theme: ThemePreference, stored: &str) {
@@ -197,10 +223,7 @@ impl App {
             return false;
         };
         self.flush();
-        let saved = self.store.create_note(inbox).and_then(|note| {
-            self.store.update_note(note.id, title, body)?;
-            Ok(())
-        });
+        let saved = self.store.create_note_with(inbox, title, body).map(drop);
         let saved = self.report(saved).is_some();
         self.reload();
         saved
@@ -499,10 +522,14 @@ impl App {
         self.board.notes().iter().find(|n| n.id == id)
     }
 
-    pub(crate) fn excerpt_of(&mut self, note: &Note) -> &str {
-        self.excerpts
+    /// A note of the board and its excerpt, worked out the first time.
+    pub(crate) fn card(&mut self, index: usize) -> (&Note, &str) {
+        let note = &self.board.notes()[index];
+        let excerpt = self
+            .excerpts
             .entry(note.id)
-            .or_insert_with(|| excerpt(&note.body, EXCERPT_LINES))
+            .or_insert_with(|| excerpt(&note.body, EXCERPT_LINES));
+        (note, excerpt)
     }
 }
 
@@ -511,6 +538,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         editor::autosave(self, ctx);
         capture::poll(self, ctx);
+        self.guard_close(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

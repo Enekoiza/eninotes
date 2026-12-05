@@ -1,7 +1,11 @@
 mod common;
 
 use common::TestStore;
-use eninotes_core::board::Board;
+use eninotes_core::{
+    board::Board,
+    note::{MAX_BODY_BYTES, MAX_TITLE_CHARS},
+};
+use eninotes_desktop::store::Error;
 
 #[test]
 fn first_run_creates_inbox_once() {
@@ -61,4 +65,32 @@ fn move_updates_only_one_row() {
     for old in before.iter().filter(|n| n.id != moved) {
         assert!(after.contains(old), "{} was modified", old.title);
     }
+}
+
+#[test]
+fn create_note_with_writes_text_once_or_not_at_all() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    test.note(inbox, "antes", "");
+
+    let created = test
+        .store
+        .create_note_with(inbox, "nueva", "texto")
+        .unwrap();
+    let notes = test.store.notes(inbox).unwrap();
+    assert_eq!(notes[0], created);
+    assert_eq!(notes[0].title, "nueva");
+    assert_eq!(notes[0].body, "texto");
+
+    let long = "a".repeat(MAX_TITLE_CHARS + 1);
+    assert!(matches!(
+        test.store.create_note_with(inbox, &long, ""),
+        Err(Error::TitleTooLong)
+    ));
+    let large = "a".repeat(MAX_BODY_BYTES + 1);
+    assert!(matches!(
+        test.store.create_note_with(inbox, "", &large),
+        Err(Error::BodyTooLarge)
+    ));
+    assert_eq!(test.store.notes(inbox).unwrap(), notes);
 }

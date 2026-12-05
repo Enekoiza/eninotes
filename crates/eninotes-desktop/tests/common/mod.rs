@@ -3,10 +3,14 @@
 
 pub mod ui;
 
-use std::sync::{Arc, Mutex};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use eninotes_desktop::store::{Clock, Store};
 use jiff::{SignedDuration, Timestamp};
+use sqlx::{ConnectOptions, Connection, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -70,4 +74,18 @@ impl TestStore {
         self.store.update_note(id, title, body).unwrap();
         id
     }
+}
+
+/// Runs one statement on the database behind the app's back.
+pub fn sql(dir: &Path, statement: &'static str) {
+    let options = SqliteConnectOptions::new().filename(dir.join("eninotes.db"));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut db = options.connect().await.unwrap();
+        sqlx::query(statement).execute(&mut db).await.unwrap();
+        db.close().await.unwrap();
+    });
 }

@@ -17,6 +17,13 @@ pub struct Capture {
     was_minimised: bool,
 }
 
+impl Capture {
+    /// Whether closing now would lose something typed.
+    pub(crate) fn has_text(&self) -> bool {
+        !self.title.is_empty() || !self.body.is_empty()
+    }
+}
+
 /// Opens the capture if it has been asked for. Runs even while minimised.
 pub fn poll(app: &mut App, ctx: &Context) {
     if !app.capture_requested.swap(false, Ordering::SeqCst) {

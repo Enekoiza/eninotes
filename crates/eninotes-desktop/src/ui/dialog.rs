@@ -1,6 +1,6 @@
 //! The modal questions: notebook names and confirmations.
 
-use eframe::egui::{Context, Id, Key, Modal, TextEdit, Ui};
+use eframe::egui::{Context, Id, Key, Modal, TextEdit, Ui, ViewportCommand};
 use eninotes_core::notebook::{MAX_NAME_CHARS, Notebook, validate_name};
 use uuid::Uuid;
 
@@ -18,6 +18,8 @@ pub enum Dialog {
         name: String,
     },
     EmptyTrash,
+    /// Asks before closing the window with text that could not be saved.
+    CloseUnsaved,
 }
 
 impl Dialog {
@@ -65,6 +67,10 @@ pub fn show(app: &mut App, ctx: &Context) {
             ui.label(strings::CONFIRM_EMPTY_TRASH);
             buttons(ui, strings::DELETE_FOR_GOOD, true)
         }
+        Dialog::CloseUnsaved => {
+            ui.label(strings::CLOSE_UNSAVED);
+            buttons(ui, strings::CLOSE_ANYWAY, true)
+        }
     });
     let answer = if modal.should_close() {
         Answer::Cancelled
@@ -85,6 +91,10 @@ pub fn show(app: &mut App, ctx: &Context) {
             } => app.rename_notebook(id, &name),
             Dialog::DeleteNotebook { id, .. } => app.delete_notebook(id),
             Dialog::EmptyTrash => app.empty_trash(),
+            Dialog::CloseUnsaved => {
+                app.close_anyway = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
         },
     }
 }

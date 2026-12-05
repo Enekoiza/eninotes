@@ -3,8 +3,8 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use common::{
-    TestStore,
-    ui::{UiTest, start},
+    TestStore, sql,
+    ui::{UiTest, commands, request_close, start},
 };
 use eframe::egui::{Key, Modifiers, ViewportCommand};
 use egui_kittest::kittest::Queryable;
@@ -38,11 +38,6 @@ fn inbox_notes(ui: &UiTest) -> Vec<(String, String)> {
     let inbox = store.notebooks().unwrap()[0].id;
     let notes = store.notes(inbox).unwrap();
     notes.into_iter().map(|n| (n.title, n.body)).collect()
-}
-
-fn commands(ui: &UiTest) -> Vec<ViewportCommand> {
-    let output = ui.output().viewport_output.values();
-    output.flat_map(|v| v.commands.clone()).collect()
 }
 
 #[test]
@@ -120,4 +115,74 @@ fn hotkey_failure_shows_a_plain_message() {
     ui.run();
     // The whole message, with no technical detail appended.
     ui.get_by_label(strings::HOTKEY_UNAVAILABLE);
+}
+
+#[test]
+fn closing_keeps_a_capture_with_text() {
+    let mut ui = app();
+    press_hotkey(&mut ui);
+    ui.run();
+    type_into(&mut ui, strings::CAPTURE_BODY_FIELD, "idea");
+
+    request_close(&mut ui);
+    assert!(commands(&ui).contains(&ViewportCommand::CancelClose));
+    ui.get_by_label(strings::CAPTURE_BODY_FIELD);
+
+    ui.key_press(Key::Escape);
+    ui.run();
+    request_close(&mut ui);
+    assert!(!commands(&ui).contains(&ViewportCommand::CancelClose));
+}
+
+#[test]
+fn closing_with_an_empty_capture_closes() {
+    let mut ui = app();
+    press_hotkey(&mut ui);
+    ui.run();
+
+    request_close(&mut ui);
+    assert!(!commands(&ui).contains(&ViewportCommand::CancelClose));
+}
+
+#[test]
+fn closing_while_minimised_brings_the_capture_back() {
+    let mut ui = app();
+    press_hotkey(&mut ui);
+    ui.run();
+    type_into(&mut ui, strings::CAPTURE_BODY_FIELD, "idea");
+    ui.input_mut()
+        .viewports
+        .entry(eframe::egui::ViewportId::ROOT)
+        .or_default()
+        .minimized = Some(true);
+
+    request_close(&mut ui);
+    let commands = commands(&ui);
+    assert!(commands.contains(&ViewportCommand::CancelClose));
+    assert!(commands.contains(&ViewportCommand::Minimized(false)));
+}
+
+#[test]
+fn a_capture_that_cannot_be_written_leaves_no_empty_note() {
+    let mut ui = app();
+    sql(
+        ui.dir.path(),
+        "CREATE TRIGGER full_disk BEFORE INSERT ON notes WHEN NEW.body <> ''
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    );
+    sql(
+        ui.dir.path(),
+        "CREATE TRIGGER full_disk_update BEFORE UPDATE OF body ON notes WHEN NEW.body <> ''
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    );
+    press_hotkey(&mut ui);
+    ui.run();
+    type_into(&mut ui, strings::CAPTURE_BODY_FIELD, "idea");
+    for _ in 0..2 {
+        ui.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+        ui.run_steps(3);
+    }
+
+    assert!(inbox_notes(&ui).is_empty());
+    ui.get_by_label(strings::CAPTURE_BODY_FIELD);
 }

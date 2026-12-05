@@ -27,6 +27,15 @@ impl Store {
 
     /// An empty note at the top of the notebook (FR-NT-01).
     pub fn create_note(&self, notebook: Uuid) -> Result<Note> {
+        self.create_note_with(notebook, "", "")
+    }
+
+    /// A note at the top of the notebook, written in one go (FR-NT-01).
+    pub fn create_note_with(&self, notebook: Uuid, title: &str, body: &str) -> Result<Note> {
+        validate_title(title).map_err(|_| Error::TitleTooLong)?;
+        if body_size(body) == BodySize::TooLarge {
+            return Err(Error::BodyTooLarge);
+        }
         let id = Uuid::now_v7();
         let now = self.now();
         self.run(async {
@@ -36,10 +45,12 @@ impl Store {
             sqlx::query(
                 "INSERT INTO notes
                      (id, notebook_id, title, body, position, created_at, updated_at)
-                 VALUES (?, ?, '', '', ?, ?, ?)",
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(id.to_string())
             .bind(notebook.to_string())
+            .bind(title)
+            .bind(body)
             .bind(position.to_string())
             .bind(&now)
             .bind(&now)
@@ -50,8 +61,8 @@ impl Store {
                 id,
                 notebook_id: notebook,
                 position,
-                title: String::new(),
-                body: String::new(),
+                title: title.to_owned(),
+                body: body.to_owned(),
                 pinned: false,
                 updated_at: now.clone(),
             })

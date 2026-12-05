@@ -65,6 +65,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     let mut clicked = None;
     let mut command = None;
+    // Once a frame, and owned so the loop can still fill the excerpt cache.
+    let others: Vec<(Uuid, String)> = app
+        .notebooks
+        .iter()
+        .filter(|n| n.id != app.notebook)
+        .map(|n| (n.id, n.name.clone()))
+        .collect();
     for index in 0..count {
         let shifted = gap.is_some_and(|gap| index >= gap);
         let rect = slot(index + usize::from(shifted));
@@ -91,11 +98,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         if response.drag_started() {
             response.dnd_set_drag_payload(id);
         }
-        let others: Vec<_> = app
-            .notebooks
-            .iter()
-            .filter(|n| n.id != app.notebook)
-            .collect();
         let pinned = note.pinned;
         response.context_menu(|ui| {
             let pin = if pinned { strings::UNPIN } else { strings::PIN };
@@ -110,23 +112,22 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
             ui.add_enabled_ui(!others.is_empty(), |ui| {
                 ui.menu_button(strings::MOVE_TO, |ui| {
-                    for notebook in &others {
-                        if ui.button(&notebook.name).clicked() {
-                            command = Some(Command::MoveTo(id, notebook.id));
+                    for (notebook, name) in &others {
+                        if ui.button(name).clicked() {
+                            command = Some(Command::MoveTo(id, *notebook));
                         }
                     }
                 });
             });
         });
         if ui.is_rect_visible(rect) {
-            let note = note.clone();
             let selected = app.selected() == Some(id);
             let modified = strings::date_time(&note.updated_at, &app.time_zone);
-            let excerpt = app.excerpt_of(&note);
-            let time = paint_card(ui, ui.painter(), rect, &note, excerpt, &modified, selected);
+            let (note, excerpt) = app.card(index);
+            let time = paint_card(ui, ui.painter(), rect, note, excerpt, &modified, selected);
             let time = ui.interact(time, Id::unique((id, "modified")), Sense::hover());
             time.widget_info(|| WidgetInfo::labeled(Role::Label, true, modified.as_str()));
-            if note.pinned {
+            if pinned {
                 let centre = rect.right_top() + vec2(-PADDING, PADDING);
                 ui.painter()
                     .circle_filled(centre, 4.0, ui.visuals().selection.stroke.color);
@@ -196,15 +197,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
 /// The dragged card, floating under the pointer above everything else.
 fn paint_ghost(app: &mut App, ui: &Ui, id: Uuid, pointer: Pos2) {
-    let Some(note) = app.note(id).cloned() else {
+    let Some(index) = app.board.notes().iter().position(|n| n.id == id) else {
         return;
     };
     let layer = LayerId::new(Order::Tooltip, Id::unique("drag-ghost"));
     let rect = Rect::from_center_size(pointer, CARD_SIZE);
-    let modified = strings::date_time(&note.updated_at, &app.time_zone);
-    let excerpt = app.excerpt_of(&note);
+    let updated_at = &app.board.notes()[index].updated_at;
+    let modified = strings::date_time(updated_at, &app.time_zone);
+    let (note, excerpt) = app.card(index);
     let painter = ui.ctx().layer_painter(layer);
-    paint_card(ui, &painter, rect, &note, excerpt, &modified, true);
+    paint_card(ui, &painter, rect, note, excerpt, &modified, true);
 }
 
 fn display_title(note: &Note) -> &str {

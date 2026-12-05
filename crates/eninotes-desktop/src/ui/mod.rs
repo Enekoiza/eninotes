@@ -14,6 +14,7 @@ use eframe::egui::{CentralPanel, Panel, ScrollArea, Ui};
 use crate::{app::App, strings};
 
 pub fn show(app: &mut App, ui: &mut Ui) {
+    app.guard_close(ui.ctx());
     if let Some(error) = app.error.clone() {
         Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {

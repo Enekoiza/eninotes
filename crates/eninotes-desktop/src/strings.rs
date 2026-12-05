@@ -40,6 +40,8 @@ pub const DELETE: &str = "Eliminar";
 pub const CONFIRM_DELETE: &str = "Mover a la papelera";
 pub const CANCEL: &str = "Cancelar";
 pub const SAVE: &str = "Guardar";
+pub const CLOSE_UNSAVED: &str = "No se han podido guardar los últimos cambios de la nota abierta. Si cierras ahora, se perderán.";
+pub const CLOSE_ANYWAY: &str = "Cerrar sin guardar";
 pub const MOVE_TO: &str = "Mover a";
 
 /// Notebook colours (FR-NB-07): name and `#RRGGBB`.

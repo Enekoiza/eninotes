@@ -1,13 +1,13 @@
 mod common;
 
 use common::{
-    TestStore,
-    ui::{UiTest, start},
+    TestStore, sql,
+    ui::{UiTest, commands, request_close, start},
 };
+use eframe::egui::ViewportCommand;
 use egui_kittest::kittest::Queryable;
 use eninotes_core::note::MAX_BODY_BYTES;
 use eninotes_desktop::strings;
-use sqlx::{ConnectOptions, Connection, sqlite::SqliteConnectOptions};
 
 /// Two notes, the first one open.
 fn app(first_body: &str) -> UiTest {
@@ -109,28 +109,14 @@ fn blocks_oversized_body() {
     assert_eq!(stored(&ui, "Abierta").len(), MAX_BODY_BYTES - 1);
 }
 
-/// Runs one statement on the database behind the app's back.
-fn sql(ui: &UiTest, statement: &'static str) {
-    let options = SqliteConnectOptions::new().filename(ui.dir.path().join("eninotes.db"));
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let mut db = options.connect().await.unwrap();
-        sqlx::query(statement).execute(&mut db).await.unwrap();
-        db.close().await.unwrap();
-    });
-}
+/// Makes every write of a body fail.
+const FULL_DISK: &str = "CREATE TRIGGER full_disk BEFORE UPDATE OF body ON notes
+     BEGIN SELECT RAISE(ABORT, 'disk full'); END";
 
 #[test]
 fn a_failed_save_keeps_the_text() {
     let mut ui = app("");
-    sql(
-        &ui,
-        "CREATE TRIGGER full_disk BEFORE UPDATE OF body ON notes
-         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
-    );
+    sql(ui.dir.path(), FULL_DISK);
     type_body(&mut ui, "uno");
     ui.run_steps(5);
     ui.get_by_label(strings::DISMISS);
@@ -141,7 +127,59 @@ fn a_failed_save_keeps_the_text() {
     ui.run_steps(3);
     assert_eq!(ui.state().selected(), open);
 
-    sql(&ui, "DROP TRIGGER full_disk");
+    sql(ui.dir.path(), "DROP TRIGGER full_disk");
     ui.run_steps(8);
+    assert_eq!(stored(&ui, "Abierta"), "uno");
+}
+
+#[test]
+fn closing_saves_what_is_unsaved() {
+    let mut ui = app("");
+    type_body(&mut ui, "dos");
+
+    request_close(&mut ui);
+    assert!(!commands(&ui).contains(&ViewportCommand::CancelClose));
+    assert_eq!(stored(&ui, "Abierta"), "dos");
+}
+
+#[test]
+fn closing_when_the_note_cannot_be_written_asks_first() {
+    let mut ui = app("");
+    sql(ui.dir.path(), FULL_DISK);
+    type_body(&mut ui, "uno");
+
+    request_close(&mut ui);
+    assert!(commands(&ui).contains(&ViewportCommand::CancelClose));
+    ui.run_steps(2);
+    ui.get_by_label(strings::CLOSE_UNSAVED);
+    ui.get_by_label(strings::DISMISS);
+
+    ui.get_by_label(strings::CANCEL).click();
+    ui.step();
+    ui.step();
+    assert!(ui.query_by_label(strings::CLOSE_UNSAVED).is_none());
+
+    request_close(&mut ui);
+    assert!(commands(&ui).contains(&ViewportCommand::CancelClose));
+    ui.run_steps(2);
+    ui.get_by_label(strings::CLOSE_ANYWAY).click();
+    ui.step();
+    assert!(commands(&ui).contains(&ViewportCommand::Close));
+
+    request_close(&mut ui);
+    assert!(!commands(&ui).contains(&ViewportCommand::CancelClose));
+}
+
+#[test]
+fn closing_again_once_it_can_be_written_saves_and_closes() {
+    let mut ui = app("");
+    sql(ui.dir.path(), FULL_DISK);
+    type_body(&mut ui, "uno");
+    request_close(&mut ui);
+    assert!(commands(&ui).contains(&ViewportCommand::CancelClose));
+
+    sql(ui.dir.path(), "DROP TRIGGER full_disk");
+    request_close(&mut ui);
+    assert!(!commands(&ui).contains(&ViewportCommand::CancelClose));
     assert_eq!(stored(&ui, "Abierta"), "uno");
 }
