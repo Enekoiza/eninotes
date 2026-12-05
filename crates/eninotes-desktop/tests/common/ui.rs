@@ -1,0 +1,70 @@
+//! The whole app on a temporary store, driven headlessly.
+
+use std::ops::{Deref, DerefMut};
+
+use eframe::egui::vec2;
+use egui_kittest::Harness;
+use eninotes_desktop::app::App;
+use jiff::tz::TimeZone;
+use tempfile::TempDir;
+
+use super::{TestClock, TestStore};
+
+pub const WIDTH: f32 = 1400.0;
+pub const HEIGHT: f32 = 800.0;
+
+pub struct UiTest {
+    // Declared first so the database closes before its folder is removed.
+    pub harness: Harness<'static, App>,
+    pub clock: TestClock,
+    pub dir: TempDir,
+}
+
+impl Deref for UiTest {
+    type Target = Harness<'static, App>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.harness
+    }
+}
+
+impl DerefMut for UiTest {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.harness
+    }
+}
+
+/// Starts the app on whatever the test has put in the store.
+pub fn start(test: TestStore) -> UiTest {
+    let TestStore { store, clock, dir } = test;
+    let app = App::new(store)
+        .expect("load the store")
+        .with_time_zone(TimeZone::UTC);
+    let mut harness = Harness::builder()
+        .with_size(vec2(WIDTH, HEIGHT))
+        // egui_commonmark draws its copy button with a glyph that only system
+        // fonts have, and the headless harness has none.
+        .allow_missing_glyphs()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    harness.run();
+    UiTest {
+        harness,
+        clock,
+        dir,
+    }
+}
+
+/// An Inbox holding "Nota 1" (at the top) to "Nota `count`".
+pub fn with_notes(count: usize) -> UiTest {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    for number in (1..=count).rev() {
+        let body = if number == 1 {
+            "# Nota de ejemplo\n\nTexto con **negrita**.".to_owned()
+        } else {
+            format!("Contenido de la **nota {number}**.")
+        };
+        test.note(inbox, &format!("Nota {number}"), &body);
+    }
+    start(test)
+}

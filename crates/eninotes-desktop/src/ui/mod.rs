@@ -1,0 +1,34 @@
+//! The window layout; one module per area.
+
+mod board;
+mod preview;
+
+use eframe::egui::{CentralPanel, Panel, ScrollArea, Ui};
+
+use crate::{app::App, strings};
+
+pub fn show(app: &mut App, ui: &mut Ui) {
+    if let Some(error) = app.error.clone() {
+        Panel::bottom("status").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+                if ui.button(strings::DISMISS).clicked() {
+                    app.error = None;
+                }
+            });
+        });
+    }
+    Panel::right("preview").default_size(420.0).show(ui, |ui| {
+        // Panels shrink to their content unless it claims the width.
+        ui.take_available_width();
+        preview::show(app, ui);
+    });
+    CentralPanel::default().show(ui, |ui| {
+        if ui.button(strings::NEW_NOTE).clicked() {
+            app.new_note();
+        }
+        ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| board::show(app, ui));
+    });
+}

@@ -1,6 +1,8 @@
 //! A store in a temporary folder, shared by the integration tests.
 #![allow(dead_code)] // Each test binary uses its own subset.
 
+pub mod ui;
+
 use std::sync::{Arc, Mutex};
 
 use eninotes_desktop::store::{Clock, Store};

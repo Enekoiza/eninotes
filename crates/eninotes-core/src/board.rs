@@ -90,60 +90,6 @@ fn sort_key(note: &Note) -> (bool, &Position, Uuid) {
     (!note.pinned, &note.position, note.id)
 }
 
-const SAMPLE_MARKDOWN: &str = "# Nota de ejemplo
-
-Texto con **negrita**, *cursiva*, `código` y un [enlace](https://commonmark.org).
-
-## Lista
-
-- Arrastra una tarjeta para reordenarla
-- [x] Claves fraccionarias
-- [ ] Decidir el framework
-
-> Una cita, para ver cómo queda.
-
-```rust
-fn main() {
-    println!(\"Hola\");
-}
-```
-
-| Fase | Estado |
-| ---- | ------ |
-| M0   | En curso |
-| M1   | Pendiente |
-";
-
-/// Throwaway content for the M0 spike; M1 reads notes from SQLite.
-pub fn sample_notes(count: usize) -> Vec<Note> {
-    let mut previous: Option<Position> = None;
-    (1..=count)
-        .map(|number| {
-            let position = Position::between(previous.as_ref(), None)
-                .expect("an open upper bound always has room");
-            previous = Some(position.clone());
-            Note {
-                id: Uuid::now_v7(),
-                notebook_id: Uuid::nil(),
-                pinned: false,
-                updated_at: String::new(),
-                position,
-                title: format!("Nota {number}"),
-                body: if number == 1 {
-                    SAMPLE_MARKDOWN.to_owned()
-                } else {
-                    format!(
-                        "Contenido de la **nota {number}**.
-
-- Primer punto
-- Segundo punto"
-                    )
-                },
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,17 +238,5 @@ mod tests {
         board.insert(new);
         assert_eq!(titles(&board), "pcnab");
         assert_eq!(titles(&Board::new(board.notes().to_vec())), "pcnab");
-    }
-
-    #[test]
-    fn sample_notes_are_distinct_and_ordered() {
-        let board = Board::new(sample_notes(200));
-        assert_eq!(board.notes().len(), 200);
-        assert!(
-            board
-                .notes()
-                .windows(2)
-                .all(|w| w[0].position < w[1].position)
-        );
     }
 }
