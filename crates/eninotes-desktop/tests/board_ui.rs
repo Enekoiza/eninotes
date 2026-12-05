@@ -1,10 +1,10 @@
 use eframe::egui::{Pos2, pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
-use eninotes_core::board::{Board, sample_cards};
+use eninotes_core::board::{Board, sample_notes};
 use eninotes_desktop::{app::App, strings};
 
 fn harness(cards: usize) -> Harness<'static, App> {
-    let app = App::new(Board::new(sample_cards(cards)));
+    let app = App::new(Board::new(sample_notes(cards)));
     let mut harness = Harness::builder()
         .with_size(vec2(1200.0, 800.0))
         // egui_commonmark draws its copy button with a glyph that only system
@@ -16,7 +16,7 @@ fn harness(cards: usize) -> Harness<'static, App> {
 }
 
 fn first_titles(harness: &Harness<'_, App>, count: usize) -> Vec<String> {
-    let cards = harness.state().board().cards();
+    let cards = harness.state().board().notes();
     cards.iter().take(count).map(|c| c.title.clone()).collect()
 }
 
@@ -38,7 +38,7 @@ fn start_drag(harness: &mut Harness<'_, App>, from: &str, to: Pos2) {
 #[test]
 fn board_holds_200_cards() {
     let harness = harness(200);
-    assert_eq!(harness.state().board().cards().len(), 200);
+    assert_eq!(harness.state().board().notes().len(), 200);
     harness.get_by_label("Nota 1");
     harness.get_by_label("Nota 200");
 }
@@ -97,7 +97,7 @@ fn dragging_near_the_bottom_edge_scrolls_the_board() {
 
     harness.drop_at(near_bottom);
     harness.run();
-    let cards = harness.state().board().cards();
+    let cards = harness.state().board().notes();
     let index = cards.iter().position(|c| c.title == "Nota 1").unwrap();
     assert!(index > 20, "dropped at {index}");
 }
@@ -119,7 +119,7 @@ fn dragging_into_the_margin_below_the_board_scrolls_and_drops() {
 
     harness.drop_at(in_margin);
     harness.run();
-    let cards = harness.state().board().cards();
+    let cards = harness.state().board().notes();
     let index = cards.iter().position(|c| c.title == "Nota 1").unwrap();
     assert!(index > 20, "dropped at {index}");
 }

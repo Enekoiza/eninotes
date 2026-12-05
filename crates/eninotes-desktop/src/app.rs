@@ -6,7 +6,7 @@ use eframe::egui::{
     style::ScrollAnimation, vec2,
 };
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
-use eninotes_core::board::{Board, Card};
+use eninotes_core::{board::Board, note::Note};
 use uuid::Uuid;
 
 use crate::{
@@ -52,7 +52,7 @@ impl App {
     }
 
     fn preview(&mut self, ui: &mut Ui) {
-        let cards = self.board.cards();
+        let cards = self.board.notes();
         let Some(card) = cards.iter().find(|c| Some(c.id) == self.selected) else {
             ui.label(strings::SELECT_A_NOTE);
             return;
@@ -63,7 +63,7 @@ impl App {
     }
 
     fn grid(&mut self, ui: &mut Ui) {
-        let count = self.board.cards().len();
+        let count = self.board.notes().len();
         let dragged = DragAndDrop::payload::<Uuid>(ui.ctx()).map(|id| *id);
         let step = CARD_SIZE + Vec2::splat(SPACING);
         let columns = (((ui.available_width() + SPACING) / step.x) as usize).max(1);
@@ -88,7 +88,7 @@ impl App {
             drop_gap(p, &(0..count).map(slot).collect::<Vec<_>>())
         });
 
-        for (index, card) in self.board.cards().iter().enumerate() {
+        for (index, card) in self.board.notes().iter().enumerate() {
             let shifted = gap.is_some_and(|gap| index >= gap);
             let rect = slot(index + usize::from(shifted));
             let response = ui.interact(rect, Id::unique(card.id), Sense::click_and_drag());
@@ -119,7 +119,7 @@ impl App {
             if ui.input(|i| i.pointer.any_released()) {
                 DragAndDrop::take_payload::<Uuid>(ui.ctx());
                 if let Some(gap) = gap {
-                    self.board.move_card(id, gap);
+                    self.board.move_note(id, gap);
                     ui.ctx().request_repaint();
                 }
             } else if gap.is_some()
@@ -140,7 +140,7 @@ impl App {
 
     /// The dragged card, floating under the pointer above everything else.
     fn paint_ghost(&self, ui: &Ui, id: Uuid, pointer: Pos2) {
-        let Some(card) = self.board.cards().iter().find(|c| c.id == id) else {
+        let Some(card) = self.board.notes().iter().find(|c| c.id == id) else {
             return;
         };
         let layer = LayerId::new(Order::Tooltip, Id::unique("drag-ghost"));
@@ -149,7 +149,7 @@ impl App {
     }
 }
 
-fn paint_card(ui: &Ui, painter: &Painter, rect: Rect, card: &Card, selected: bool) {
+fn paint_card(ui: &Ui, painter: &Painter, rect: Rect, card: &Note, selected: bool) {
     let visuals = ui.visuals();
     let stroke = if selected {
         Stroke::new(2.0, visuals.selection.stroke.color)

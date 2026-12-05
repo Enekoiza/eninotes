@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use eframe::egui::ViewportBuilder;
-use eninotes_core::board::{Board, sample_cards};
+use eninotes_core::board::{Board, sample_notes};
 use eninotes_desktop::{app::App, strings};
 
 fn main() -> eframe::Result {
@@ -12,6 +12,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         strings::WINDOW_TITLE,
         options,
-        Box::new(|_| Ok(Box::new(App::new(Board::new(sample_cards(200)))))),
+        Box::new(|_| Ok(Box::new(App::new(Board::new(sample_notes(200)))))),
     )
 }
