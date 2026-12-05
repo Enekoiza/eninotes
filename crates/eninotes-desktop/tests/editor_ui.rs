@@ -1,5 +1,7 @@
 mod common;
 
+use std::sync::atomic::Ordering;
+
 use common::{
     TestStore, sql,
     ui::{UiTest, commands, request_close, start},
@@ -182,4 +184,28 @@ fn closing_again_once_it_can_be_written_saves_and_closes() {
     request_close(&mut ui);
     assert!(!commands(&ui).contains(&ViewportCommand::CancelClose));
     assert_eq!(stored(&ui, "Abierta"), "uno");
+}
+
+#[test]
+fn closing_anyway_still_keeps_a_capture() {
+    let mut ui = app("");
+    sql(ui.dir.path(), FULL_DISK);
+    type_body(&mut ui, "uno");
+    request_close(&mut ui);
+    ui.run_steps(2);
+    ui.get_by_label(strings::CLOSE_ANYWAY).click();
+    ui.step();
+
+    ui.state().capture_signal().store(true, Ordering::SeqCst);
+    ui.run_steps(2);
+    ui.get_by_label(strings::CAPTURE_BODY_FIELD).focus();
+    ui.step();
+    ui.get_by_label(strings::CAPTURE_BODY_FIELD)
+        .type_text("idea");
+    ui.step();
+
+    request_close(&mut ui);
+    assert!(commands(&ui).contains(&ViewportCommand::CancelClose));
+    ui.get_by_label(strings::CAPTURE_BODY_FIELD);
+    assert!(ui.query_by_label(strings::CLOSE_UNSAVED).is_none());
 }

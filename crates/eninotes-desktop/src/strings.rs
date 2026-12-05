@@ -11,6 +11,13 @@ pub const UNTITLED: &str = "Sin título";
 pub const ERROR: &str = "No se ha podido completar la operación";
 pub const DISMISS: &str = "Cerrar";
 
+/// Shown, before closing, when the notes cannot be opened.
+pub fn startup_failed(folder: &str) -> String {
+    format!(
+        "No se han podido abrir las notas guardadas en «{folder}». Puede que el archivo esté dañado o que no se pueda escribir en esa carpeta. Eninotes se cerrará."
+    )
+}
+
 const MONTHS: [&str; 12] = [
     "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic",
 ];

@@ -45,7 +45,14 @@ pub fn start(test: TestStore) -> UiTest {
         // egui_commonmark draws its copy button with a glyph that only system
         // fonts have, and the headless harness has none.
         .allow_missing_glyphs()
-        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+        .build_ui_state(
+            |ui, app: &mut App| {
+                // As eframe does: `logic` first, then the frame.
+                app.tick(ui.ctx());
+                app.show(ui);
+            },
+            app,
+        );
     harness.run();
     UiTest {
         harness,

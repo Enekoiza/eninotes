@@ -32,49 +32,41 @@ impl Store {
 
     /// A note at the top of the notebook, written in one go (FR-NT-01).
     pub fn create_note_with(&self, notebook: Uuid, title: &str, body: &str) -> Result<Note> {
-        validate_title(title).map_err(|_| Error::TitleTooLong)?;
-        if body_size(body) == BodySize::TooLarge {
-            return Err(Error::BodyTooLarge);
-        }
-        let id = Uuid::now_v7();
+        check_text(title, body)?;
         let now = self.now();
         self.run(async {
             let mut tx = self.pool.begin().await?;
             require_notebook(&mut tx, notebook).await?;
-            let position = top_position(&mut tx, notebook, false).await?;
-            sqlx::query(
-                "INSERT INTO notes
-                     (id, notebook_id, title, body, position, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(id.to_string())
-            .bind(notebook.to_string())
-            .bind(title)
-            .bind(body)
-            .bind(position.to_string())
-            .bind(&now)
-            .bind(&now)
-            .execute(&mut *tx)
-            .await?;
+            let note = insert_on_top(&mut tx, notebook, title, body, &now).await?;
             tx.commit().await?;
-            Ok(Note {
-                id,
-                notebook_id: notebook,
-                position,
-                title: title.to_owned(),
-                body: body.to_owned(),
-                pinned: false,
-                updated_at: now.clone(),
-            })
+            Ok(note)
+        })
+    }
+
+    /// Notes at the top of a notebook, each above the one before, in one
+    /// transaction: if one cannot be added, none is. Returns how many.
+    pub fn create_notes(
+        &self,
+        notebook: Uuid,
+        notes: impl IntoIterator<Item = (String, String)>,
+    ) -> Result<usize> {
+        self.run(async {
+            let mut tx = self.pool.begin().await?;
+            require_notebook(&mut tx, notebook).await?;
+            let mut created = 0;
+            for (title, body) in notes {
+                check_text(&title, &body)?;
+                insert_on_top(&mut tx, notebook, &title, &body, &self.now()).await?;
+                created += 1;
+            }
+            tx.commit().await?;
+            Ok(created)
         })
     }
 
     /// Saves the text of a note and returns its new modification time.
     pub fn update_note(&self, id: Uuid, title: &str, body: &str) -> Result<String> {
-        validate_title(title).map_err(|_| Error::TitleTooLong)?;
-        if body_size(body) == BodySize::TooLarge {
-            return Err(Error::BodyTooLarge);
-        }
+        check_text(title, body)?;
         let now = self.now();
         self.run(async {
             let done = sqlx::query(
@@ -206,6 +198,50 @@ impl Store {
             .collect();
         self.set_positions(&positions)
     }
+}
+
+/// Whether a title and a body are within their limits.
+fn check_text(title: &str, body: &str) -> Result<()> {
+    validate_title(title).map_err(|_| Error::TitleTooLong)?;
+    if body_size(body) == BodySize::TooLarge {
+        return Err(Error::BodyTooLarge);
+    }
+    Ok(())
+}
+
+/// Writes a new, unpinned note above the others of its notebook.
+async fn insert_on_top(
+    db: &mut SqliteConnection,
+    notebook: Uuid,
+    title: &str,
+    body: &str,
+    now: &str,
+) -> Result<Note> {
+    let id = Uuid::now_v7();
+    let position = top_position(db, notebook, false).await?;
+    sqlx::query(
+        "INSERT INTO notes
+             (id, notebook_id, title, body, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(id.to_string())
+    .bind(notebook.to_string())
+    .bind(title)
+    .bind(body)
+    .bind(position.to_string())
+    .bind(now)
+    .bind(now)
+    .execute(db)
+    .await?;
+    Ok(Note {
+        id,
+        notebook_id: notebook,
+        position,
+        title: title.to_owned(),
+        body: body.to_owned(),
+        pinned: false,
+        updated_at: now.to_owned(),
+    })
 }
 
 async fn find(db: &mut SqliteConnection, id: Uuid) -> Result<Note> {

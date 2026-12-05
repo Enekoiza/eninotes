@@ -3,23 +3,34 @@
 use std::path::PathBuf;
 
 use eframe::egui::ViewportBuilder;
-use eninotes_desktop::{app::App, store::Store, strings};
+use eninotes_desktop::{app::App, strings};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default().with_inner_size([1400.0, 800.0]),
         ..Default::default()
     };
+    let Some(mut app) = App::open_at(&data_dir().join("eninotes.db"), show_error) else {
+        std::process::exit(1);
+    };
     eframe::run_native(
         strings::WINDOW_TITLE,
         options,
-        Box::new(|cc| {
-            let store = Store::open(&data_dir().join("eninotes.db"))?;
-            let mut app = App::new(store)?;
+        Box::new(move |cc| {
             app.enable_hotkey(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     )
+}
+
+/// There is no window yet, so the system shows the message.
+fn show_error(message: &str) {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(strings::WINDOW_TITLE)
+        .set_description(message)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
 }
 
 /// `%LOCALAPPDATA%\Eninotes`, or `ENINOTES_DATA_DIR` for trying things out.

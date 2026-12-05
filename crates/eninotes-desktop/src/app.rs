@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
 };
 
@@ -111,6 +111,20 @@ impl App {
         })
     }
 
+    /// The app on the database at `path`. If it cannot be opened, `tell`
+    /// explains it to the user; the detail goes to the error output.
+    pub fn open_at(path: &Path, tell: impl FnOnce(&str)) -> Option<Self> {
+        match Store::open(path).and_then(Self::new) {
+            Ok(app) => Some(app),
+            Err(e) => {
+                eprintln!("cannot open {}: {e}", path.display());
+                let folder = path.parent().unwrap_or(path);
+                tell(&strings::startup_failed(&folder.display().to_string()));
+                None
+            }
+        }
+    }
+
     /// The zone dates are shown in.
     pub fn with_time_zone(mut self, time_zone: TimeZone) -> Self {
         self.time_zone = time_zone;
@@ -134,13 +148,22 @@ impl App {
         self.flush();
     }
 
+    /// What eframe runs before every frame, and alone while minimised:
+    /// due saves, the capture hotkey and the close guard.
+    pub fn tick(&mut self, ctx: &Context) {
+        editor::autosave(self, ctx);
+        capture::poll(self, ctx);
+        self.guard_close(ctx);
+    }
+
     /// Keeps the window open while closing would lose text.
     pub(crate) fn guard_close(&mut self, ctx: &Context) {
-        if self.close_anyway || !ctx.input(|i| i.viewport().close_requested()) {
+        if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
         let capturing = self.capture.as_ref().is_some_and(Capture::has_text);
-        let saved = self.flush();
+        // Closing anyway gives up the note's text, not a capture typed since.
+        let saved = self.close_anyway || self.flush();
         if saved && !capturing {
             return;
         }
@@ -187,7 +210,6 @@ impl App {
         self.notice = self
             .report(done)
             .map(|r| strings::imported(r.imported, &r.skipped));
-        // Some notes may be in even if it stopped half way.
         self.reload();
     }
 
@@ -279,7 +301,10 @@ impl App {
     }
 
     pub(crate) fn open_result(&mut self, notebook: Uuid, note: Uuid) {
-        self.query.clear();
+        // Leaving the results with text that cannot be saved would lose both.
+        if !self.flush() {
+            return;
+        }
         self.select_notebook(notebook);
         self.open(note);
     }
@@ -442,6 +467,7 @@ impl App {
     }
 
     pub(crate) fn duplicate_note(&mut self, id: Uuid) {
+        self.undo = None;
         self.flush();
         let copied = self.store.duplicate_note(id);
         self.report(copied);
@@ -499,6 +525,7 @@ impl App {
         {
             self.notebook = inbox.id;
             self.editor = None;
+            self.undo = None;
         }
         self.reload();
     }
@@ -536,9 +563,7 @@ impl App {
 impl eframe::App for App {
     // Runs even while the window is minimised, so nothing waits to be saved.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        editor::autosave(self, ctx);
-        capture::poll(self, ctx);
-        self.guard_close(ctx);
+        self.tick(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

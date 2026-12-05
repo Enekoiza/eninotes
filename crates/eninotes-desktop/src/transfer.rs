@@ -1,4 +1,11 @@
 //! Notes as folders of `.md` files (FR-ST-02, FR-ST-03).
+//!
+//! Exporting and then importing is not lossless. A title is kept only as the
+//! file name: trimmed, at most 100 characters, with `<>:"/\|?*` and control
+//! characters turned into `-`, trailing dots and spaces removed, device names
+//! prefixed with `_`, and an empty title written as `Sin título`. Notes with
+//! the same title come back as `Título (2)`, `Título (3)`. Pinning and board
+//! order are not exported: imported notes sit on the board in file name order.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -25,6 +32,9 @@ pub struct ImportReport {
 }
 
 /// A title as a file name Windows accepts.
+///
+/// The only place a title is kept on export: what this changes does not come
+/// back on import.
 pub fn file_name(title: &str) -> String {
     let forbidden = |c: char| c.is_control() || "<>:\"/\\|?*".contains(c);
     let name: String = title
@@ -56,6 +66,7 @@ fn is_device(name: &str) -> bool {
 
 /// Writes one notebook, or all of them, as a folder each under `folder`.
 /// Returns how many notes were written. Nothing is overwritten.
+/// Only the body goes in each file; pinning and order are not kept.
 pub fn export(store: &Store, notebook: Option<Uuid>, folder: &Path) -> Result<usize> {
     let mut written = 0;
     for entry in store.notebooks()? {
@@ -102,6 +113,10 @@ fn create_free<T>(
 }
 
 /// Adds every `.md` file directly in `folder` to a notebook.
+///
+/// The title is the file name without `.md`, cut to `MAX_TITLE_CHARS`. Files
+/// that cannot be read, are too large or are not UTF-8 are skipped and listed.
+/// All the notes go in one transaction: if any fails, none is added.
 pub fn import(store: &Store, notebook: Uuid, folder: &Path) -> Result<ImportReport> {
     let mut files = Vec::new();
     for entry in fs::read_dir(folder)? {
@@ -115,20 +130,20 @@ pub fn import(store: &Store, notebook: Uuid, folder: &Path) -> Result<ImportRepo
     }
     // Each note goes on top, so the last name is added first.
     files.sort_by_key(|path| path.to_string_lossy().to_lowercase());
-    let mut report = ImportReport::default();
-    for path in files.iter().rev() {
+    let mut skipped = Vec::new();
+    // Read one at a time, as the notes are written.
+    let notes = files.iter().rev().filter_map(|path| {
         let Some(body) = read_body(path) else {
             let name = path.file_name().unwrap_or_default();
-            report.skipped.push(name.to_string_lossy().into_owned());
-            continue;
+            skipped.push(name.to_string_lossy().into_owned());
+            return None;
         };
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        let title: String = stem.chars().take(MAX_TITLE_CHARS).collect();
-        store.create_note_with(notebook, &title, &body)?;
-        report.imported += 1;
-    }
-    report.skipped.reverse();
-    Ok(report)
+        Some((stem.chars().take(MAX_TITLE_CHARS).collect(), body))
+    });
+    let imported = store.create_notes(notebook, notes)?;
+    skipped.reverse();
+    Ok(ImportReport { imported, skipped })
 }
 
 /// The text of a file, if it can be a note.

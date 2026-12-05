@@ -1,6 +1,9 @@
 mod common;
 
-use common::ui::{UiTest, with_notes};
+use common::{
+    TestStore,
+    ui::{UiTest, start, with_notes},
+};
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 use eninotes_desktop::strings;
@@ -90,4 +93,48 @@ fn ctrl_z_in_the_editor_leaves_the_board_alone() {
 
     press(&mut ui, Modifiers::COMMAND, Key::Z);
     assert_eq!(titles(&ui), ["Nota 1", "Nota 3", "Nota 2"]);
+}
+
+#[test]
+fn ctrl_z_after_deleting_the_notebook_does_nothing() {
+    let test = TestStore::new();
+    let work = test.store.create_notebook("Trabajo").unwrap().id;
+    for title in ["C", "B", "A"] {
+        test.note(work, title, "");
+    }
+    let mut ui = start(test);
+    ui.get_by_label("Trabajo").click();
+    ui.run();
+    ui.get_by_label("C").click();
+    ui.run();
+    press(&mut ui, Modifiers::ALT, Key::ArrowUp);
+    assert_eq!(titles(&ui), ["A", "C", "B"]);
+    menu(&mut ui, "Trabajo", strings::DELETE);
+    ui.get_by_label(strings::CONFIRM_DELETE).click();
+    ui.run();
+
+    press(&mut ui, Modifiers::COMMAND, Key::Z);
+
+    let store = ui.state().store();
+    store.restore_notebook(work).unwrap();
+    let notes = store.notes(work).unwrap();
+    let found: Vec<_> = notes.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(found, ["A", "C", "B"]);
+}
+
+#[test]
+fn ctrl_z_after_duplicating_does_nothing() {
+    let mut ui = with_notes(4);
+    ui.get_by_label("Nota 4").click();
+    ui.run();
+    press(&mut ui, Modifiers::ALT, Key::ArrowUp);
+    assert_eq!(titles(&ui), ["Nota 1", "Nota 2", "Nota 4", "Nota 3"]);
+    menu(&mut ui, "Nota 2", strings::DUPLICATE);
+
+    press(&mut ui, Modifiers::COMMAND, Key::Z);
+
+    assert_eq!(
+        titles(&ui),
+        ["Nota 1", "Nota 2", "Nota 2 (copia)", "Nota 4", "Nota 3"]
+    );
 }

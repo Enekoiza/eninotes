@@ -139,3 +139,21 @@ fn a_failed_import_leaves_no_empty_note() {
     assert!(transfer::import(&test.store, inbox, folder.path()).is_err());
     assert!(test.store.notes(inbox).unwrap().is_empty());
 }
+
+#[test]
+fn a_failed_import_adds_nothing() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    sql(
+        test.dir.path(),
+        "CREATE TRIGGER full_disk BEFORE INSERT ON notes WHEN NEW.body = 'falla'
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    );
+    let folder = tempfile::tempdir().unwrap();
+    for (name, body) in [("a.md", "bien"), ("b.md", "falla"), ("c.md", "bien")] {
+        fs::write(folder.path().join(name), body).unwrap();
+    }
+
+    assert!(transfer::import(&test.store, inbox, folder.path()).is_err());
+    assert!(test.store.notes(inbox).unwrap().is_empty());
+}

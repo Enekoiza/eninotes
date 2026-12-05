@@ -1,7 +1,7 @@
 mod common;
 
 use common::{
-    TestStore,
+    TestStore, sql,
     ui::{UiTest, start},
 };
 use egui_kittest::kittest::Queryable;
@@ -96,4 +96,31 @@ fn empty_trash_asks_first() {
 
     assert!(ui.state().store().trash().unwrap().notes.is_empty());
     ui.get_by_label(strings::TRASH_EMPTY);
+}
+
+#[test]
+fn a_result_does_not_open_over_unsaved_text() {
+    let mut ui = app();
+    click(&mut ui, "Informe");
+    let open = ui.state().selected();
+    sql(
+        ui.dir.path(),
+        "CREATE TRIGGER full_disk BEFORE UPDATE OF body ON notes
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    );
+    // `run` would never settle while the save keeps being retried. The error
+    // bar takes the focus as it appears, so it is let out before searching.
+    for (field, text) in [(strings::BODY_FIELD, "x"), (strings::SEARCH, "anual")] {
+        ui.get_by_label(field).focus();
+        ui.step();
+        ui.get_by_label(field).type_text(text);
+        ui.run_steps(3);
+    }
+
+    let result = strings::result_label("Memoria", "Trabajo");
+    ui.get_by_label(&result).click();
+    ui.run_steps(3);
+
+    ui.get_by_label(&result);
+    assert_eq!(ui.state().selected(), open);
 }

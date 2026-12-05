@@ -6,7 +6,7 @@ use common::{
     TestStore, sql,
     ui::{UiTest, commands, request_close, start},
 };
-use eframe::egui::{Key, Modifiers, ViewportCommand};
+use eframe::egui::{Key, Modifiers, RawInput, ViewportCommand, ViewportEvent, ViewportId};
 use egui_kittest::kittest::Queryable;
 use eninotes_desktop::strings;
 
@@ -185,4 +185,40 @@ fn a_capture_that_cannot_be_written_leaves_no_empty_note() {
 
     assert!(inbox_notes(&ui).is_empty());
     ui.get_by_label(strings::CAPTURE_BODY_FIELD);
+}
+
+#[test]
+fn closing_while_minimised_is_handled_without_drawing() {
+    let mut ui = app();
+    press_hotkey(&mut ui);
+    ui.run();
+    type_into(&mut ui, strings::CAPTURE_BODY_FIELD, "idea");
+
+    // What eframe does while minimised: only `logic`, no frame.
+    let mut input = RawInput::default();
+    let window = input.viewports.entry(ViewportId::ROOT).or_default();
+    window.minimized = Some(true);
+    window.events.push(ViewportEvent::Close);
+    let ctx = ui.ctx.clone();
+    let output = ctx.run_logic(&input, |ctx| ui.state_mut().tick(ctx));
+
+    let commands = &output.viewport_commands[&ViewportId::ROOT];
+    assert!(commands.contains(&ViewportCommand::CancelClose));
+    assert!(commands.contains(&ViewportCommand::Minimized(false)));
+}
+
+#[test]
+fn closing_is_guarded_once_per_frame() {
+    let mut ui = app();
+    press_hotkey(&mut ui);
+    ui.run();
+    type_into(&mut ui, strings::CAPTURE_BODY_FIELD, "idea");
+
+    request_close(&mut ui);
+
+    let cancels = commands(&ui)
+        .into_iter()
+        .filter(|c| *c == ViewportCommand::CancelClose)
+        .count();
+    assert_eq!(cancels, 1);
 }
