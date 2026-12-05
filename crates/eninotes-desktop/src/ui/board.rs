@@ -79,7 +79,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
         if ui.is_rect_visible(rect) {
             let note = note.clone();
-            let selected = app.selected == Some(id);
+            let selected = app.selected() == Some(id);
             let modified = strings::date_time(&note.updated_at, &app.time_zone);
             let excerpt = app.excerpt_of(&note);
             let time = paint_card(ui, ui.painter(), rect, &note, excerpt, &modified, selected);
@@ -91,8 +91,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
         }
     }
-    if clicked.is_some() {
-        app.selected = clicked;
+    if let Some(id) = clicked {
+        app.open(id);
     }
     if let Some((note, notebook)) = move_to {
         app.move_to_notebook(note, notebook);

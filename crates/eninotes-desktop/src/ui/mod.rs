@@ -2,7 +2,7 @@
 
 mod board;
 pub mod dialog;
-mod preview;
+pub mod editor;
 mod sidebar;
 
 use eframe::egui::{CentralPanel, Panel, ScrollArea, Ui};
@@ -24,10 +24,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.take_available_width();
         sidebar::show(app, ui);
     });
-    Panel::right("preview").default_size(420.0).show(ui, |ui| {
+    editor::autosave(app, ui.ctx());
+    Panel::right("note").default_size(420.0).show(ui, |ui| {
         // Panels shrink to their content unless it claims the width.
         ui.take_available_width();
-        preview::show(app, ui);
+        editor::show(app, ui);
     });
     CentralPanel::default().show(ui, |ui| {
         if ui.button(strings::NEW_NOTE).clicked() {

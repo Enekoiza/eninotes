@@ -62,3 +62,10 @@ pub fn note_count(count: usize) -> String {
 pub fn confirm_delete_notebook(name: &str) -> String {
     format!("¿Mover a la papelera la libreta «{name}» y todas sus notas?")
 }
+
+pub const EDIT: &str = "Editar";
+pub const PREVIEW: &str = "Vista previa";
+pub const TITLE_FIELD: &str = "Título";
+pub const BODY_FIELD: &str = "Texto en Markdown";
+pub const BODY_NEAR_LIMIT: &str = "La nota está cerca del límite de 1 MB";
+pub const BODY_FULL: &str = "La nota ha llegado al límite de 1 MB: no cabe ese texto";

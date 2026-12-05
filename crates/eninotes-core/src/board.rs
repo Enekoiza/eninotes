@@ -35,6 +35,15 @@ impl Board {
         self.notes.insert(at, note);
     }
 
+    /// Records the saved text of a note; its place does not change.
+    pub fn set_text(&mut self, id: Uuid, title: String, body: String, updated_at: String) {
+        if let Some(note) = self.notes.iter_mut().find(|n| n.id == id) {
+            note.title = title;
+            note.body = body;
+            note.updated_at = updated_at;
+        }
+    }
+
     /// Moves a card into the gap before the card currently at `gap`;
     /// `gap == len` appends. Returns the ids of the notes whose position changed,
     /// or none if the note stayed where it was. A note stays

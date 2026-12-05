@@ -165,6 +165,8 @@ fn selected_note_shows_markdown_preview() {
     harness.get_by_label(strings::SELECT_A_NOTE);
     harness.get_by_label("Nota 1").click();
     harness.run();
+    harness.get_by_label(strings::PREVIEW).click();
+    harness.run();
     assert!(harness.query_by_label(strings::SELECT_A_NOTE).is_none());
     // The heading is rendered, without its Markdown marker.
     harness.get_by_label("Nota de ejemplo");

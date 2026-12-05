@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use eframe::egui::Ui;
+use eframe::egui::{Context, Ui};
 use egui_commonmark::CommonMarkCache;
 use eninotes_core::{
     board::Board,
@@ -15,7 +15,10 @@ use uuid::Uuid;
 use crate::{
     store::{Error, Result, Store},
     strings,
-    ui::dialog::Dialog,
+    ui::{
+        dialog::Dialog,
+        editor::{self, Editor, Tab},
+    },
 };
 
 const EXCERPT_LINES: usize = 4;
@@ -29,7 +32,9 @@ pub struct App {
     /// The notebook on the board.
     pub(crate) notebook: Uuid,
     pub(crate) board: Board,
-    pub(crate) selected: Option<Uuid>,
+    /// The note open in the right panel.
+    pub(crate) editor: Option<Editor>,
+    pub(crate) tab: Tab,
     pub(crate) time_zone: TimeZone,
     pub(crate) markdown: CommonMarkCache,
     /// Card excerpts, worked out when a card is first drawn.
@@ -55,7 +60,8 @@ impl App {
             dialog: None,
             notebook: inbox,
             board,
-            selected: None,
+            editor: None,
+            tab: Tab::default(),
             time_zone: TimeZone::system(),
             markdown: CommonMarkCache::default(),
             excerpts: HashMap::new(),
@@ -78,7 +84,12 @@ impl App {
     }
 
     pub fn selected(&self) -> Option<Uuid> {
-        self.selected
+        self.editor.as_ref().map(|e| e.id)
+    }
+
+    /// Writes anything still unsaved; called when the app closes.
+    pub fn close(&mut self) {
+        self.flush();
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -112,9 +123,49 @@ impl App {
     pub(crate) fn new_note(&mut self) {
         let created = self.store.create_note(self.notebook);
         if let Some(note) = self.report(created) {
-            self.selected = Some(note.id);
+            self.flush();
+            let mut editor = Editor::new(&note);
+            editor.focus_title = true;
+            self.editor = Some(editor);
+            self.tab = Tab::Edit;
             *self.counts.entry(self.notebook).or_default() += 1;
             self.board.insert(note);
+        }
+    }
+
+    /// Opens a note of the current board, saving the one that was open.
+    pub(crate) fn open(&mut self, id: Uuid) {
+        if self.selected() == Some(id) {
+            return;
+        }
+        self.flush();
+        if let Some(editor) = self.note(id).map(Editor::new) {
+            self.editor = Some(editor);
+        }
+    }
+
+    pub(crate) fn close_note(&mut self) {
+        self.flush();
+        self.editor = None;
+    }
+
+    /// Saves the open note if it has unsaved changes. They are kept for
+    /// another try if writing fails.
+    pub(crate) fn flush(&mut self) {
+        let Some(editor) = self.editor.as_ref().filter(|e| e.unsaved.is_some()) else {
+            return;
+        };
+        let saved = self
+            .store
+            .update_note(editor.id, &editor.title, &editor.body);
+        let (id, title, body) = (editor.id, editor.title.clone(), editor.body.clone());
+        let Some(updated_at) = self.report(saved) else {
+            return;
+        };
+        self.board.set_text(id, title, body, updated_at);
+        self.excerpts.remove(&id);
+        if let Some(editor) = self.editor.as_mut() {
+            editor.unsaved = None;
         }
     }
 
@@ -133,8 +184,8 @@ impl App {
 
     pub(crate) fn select_notebook(&mut self, id: Uuid) {
         if id != self.notebook {
+            self.close_note();
             self.notebook = id;
-            self.selected = None;
             self.reload();
         }
     }
@@ -165,6 +216,7 @@ impl App {
     }
 
     pub(crate) fn delete_notebook(&mut self, id: Uuid) {
+        self.flush();
         let deleted = self.store.delete_notebook(id);
         if self.report(deleted).is_none() {
             return;
@@ -173,16 +225,19 @@ impl App {
             && let Some(inbox) = self.notebooks.iter().find(|n| n.is_default)
         {
             self.notebook = inbox.id;
-            self.selected = None;
+            self.editor = None;
         }
         self.reload();
     }
 
     pub(crate) fn move_to_notebook(&mut self, note: Uuid, notebook: Uuid) {
+        self.flush();
         let moved = self.store.move_note_to_notebook(note, notebook);
-        self.report(moved);
-        if self.selected == Some(note) && notebook != self.notebook {
-            self.selected = None;
+        if self.report(moved).is_some()
+            && self.selected() == Some(note)
+            && notebook != self.notebook
+        {
+            self.editor = None;
         }
         self.reload();
     }
@@ -199,6 +254,15 @@ impl App {
 }
 
 impl eframe::App for App {
+    // Runs even while the window is minimised, so nothing waits to be saved.
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        editor::autosave(self, ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.close();
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
