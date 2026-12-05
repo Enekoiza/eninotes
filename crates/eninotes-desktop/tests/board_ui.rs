@@ -1,22 +1,12 @@
+mod common;
+
+use common::ui::{UiTest, with_notes as harness};
 use eframe::egui::{Pos2, pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
-use eninotes_core::board::{Board, sample_cards};
 use eninotes_desktop::{app::App, strings};
 
-fn harness(cards: usize) -> Harness<'static, App> {
-    let app = App::new(Board::new(sample_cards(cards)));
-    let mut harness = Harness::builder()
-        .with_size(vec2(1200.0, 800.0))
-        // egui_commonmark draws its copy button with a glyph that only system
-        // fonts have, and the headless harness has none.
-        .allow_missing_glyphs()
-        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
-    harness.run();
-    harness
-}
-
 fn first_titles(harness: &Harness<'_, App>, count: usize) -> Vec<String> {
-    let cards = harness.state().board().cards();
+    let cards = harness.state().board().notes();
     cards.iter().take(count).map(|c| c.title.clone()).collect()
 }
 
@@ -38,7 +28,7 @@ fn start_drag(harness: &mut Harness<'_, App>, from: &str, to: Pos2) {
 #[test]
 fn board_holds_200_cards() {
     let harness = harness(200);
-    assert_eq!(harness.state().board().cards().len(), 200);
+    assert_eq!(harness.state().board().notes().len(), 200);
     harness.get_by_label("Nota 1");
     harness.get_by_label("Nota 200");
 }
@@ -76,7 +66,7 @@ fn placeholder_is_shown_while_dragging() {
 #[test]
 fn dragging_near_the_bottom_edge_scrolls_the_board() {
     let mut harness = harness(200);
-    let near_bottom = pos2(100.0, 780.0);
+    let near_bottom = pos2(300.0, 780.0);
     let before = harness.get_by_label("Nota 2").rect();
     // `step`, not `run`: scrolling repaints continuously while dragging.
     start_drag(&mut harness, "Nota 1", near_bottom);
@@ -97,7 +87,7 @@ fn dragging_near_the_bottom_edge_scrolls_the_board() {
 
     harness.drop_at(near_bottom);
     harness.run();
-    let cards = harness.state().board().cards();
+    let cards = harness.state().board().notes();
     let index = cards.iter().position(|c| c.title == "Nota 1").unwrap();
     assert!(index > 20, "dropped at {index}");
 }
@@ -105,7 +95,7 @@ fn dragging_near_the_bottom_edge_scrolls_the_board() {
 #[test]
 fn dragging_into_the_margin_below_the_board_scrolls_and_drops() {
     let mut harness = harness(200);
-    let in_margin = pos2(100.0, 795.0);
+    let in_margin = pos2(300.0, 795.0);
     let before = harness.get_by_label("Nota 2").rect();
     start_drag(&mut harness, "Nota 1", in_margin);
     for _ in 0..5 {
@@ -119,7 +109,7 @@ fn dragging_into_the_margin_below_the_board_scrolls_and_drops() {
 
     harness.drop_at(in_margin);
     harness.run();
-    let cards = harness.state().board().cards();
+    let cards = harness.state().board().notes();
     let index = cards.iter().position(|c| c.title == "Nota 1").unwrap();
     assert!(index > 20, "dropped at {index}");
 }
@@ -127,7 +117,7 @@ fn dragging_into_the_margin_below_the_board_scrolls_and_drops() {
 #[test]
 fn dropping_below_the_window_cancels() {
     let mut harness = harness(200);
-    let outside = pos2(100.0, 850.0);
+    let outside = pos2(300.0, 850.0);
     let before = harness.get_by_label("Nota 2").rect();
     let order = first_titles(&harness, 200);
     start_drag(&mut harness, "Nota 1", outside);
@@ -145,7 +135,7 @@ fn dropping_below_the_window_cancels() {
 fn hovering_near_the_edge_without_dragging_does_not_scroll() {
     let mut harness = harness(200);
     let before = harness.get_by_label("Nota 2").rect();
-    harness.hover_at(pos2(100.0, 780.0));
+    harness.hover_at(pos2(300.0, 780.0));
     for _ in 0..5 {
         harness.step();
     }
@@ -155,7 +145,7 @@ fn hovering_near_the_edge_without_dragging_does_not_scroll() {
 #[test]
 fn dragging_over_the_preview_does_not_scroll_the_board() {
     let mut harness = harness(200);
-    let over_preview = pos2(1000.0, 780.0);
+    let over_preview = pos2(1200.0, 780.0);
     let before = harness.get_by_label("Nota 2").rect();
     let order = first_titles(&harness, 200);
     start_drag(&mut harness, "Nota 1", over_preview);
@@ -175,6 +165,8 @@ fn selected_note_shows_markdown_preview() {
     harness.get_by_label(strings::SELECT_A_NOTE);
     harness.get_by_label("Nota 1").click();
     harness.run();
+    harness.get_by_label(strings::PREVIEW).click();
+    harness.run();
     assert!(harness.query_by_label(strings::SELECT_A_NOTE).is_none());
     // The heading is rendered, without its Markdown marker.
     harness.get_by_label("Nota de ejemplo");
@@ -184,5 +176,45 @@ fn selected_note_shows_markdown_preview() {
 fn preview_panel_keeps_its_width_when_nearly_empty() {
     let harness = harness(20);
     let label = harness.get_by_label(strings::SELECT_A_NOTE).rect();
-    assert!(label.left() <= 1200.0 - 400.0, "panel starts at {label:?}");
+    assert!(
+        label.left() <= common::ui::WIDTH - 400.0,
+        "panel starts at {label:?}"
+    );
+}
+
+#[test]
+fn new_note_appears_first() {
+    let mut harness = harness(3);
+    harness.get_by_label(strings::NEW_NOTE).click();
+    harness.run();
+
+    let app = harness.state();
+    let notes = app.board().notes();
+    assert_eq!(notes.len(), 4);
+    assert_eq!(notes[0].title, "");
+    assert_eq!(app.selected(), Some(notes[0].id));
+    let inbox = notes[0].notebook_id;
+    assert_eq!(app.store().notes(inbox).unwrap(), notes);
+    harness.get_by_label(strings::UNTITLED);
+}
+
+#[test]
+fn card_shows_modified_time() {
+    let harness = harness(1);
+    harness.get_by_label("5 dic 2026, 10:00");
+}
+
+#[test]
+fn drop_persists() {
+    let mut harness: UiTest = harness(4);
+    let target = left_half(&harness, "Nota 1");
+    start_drag(&mut harness, "Nota 3", target);
+    harness.drop_at(target);
+    harness.run();
+
+    let app = harness.state();
+    let notebook = app.board().notes()[0].notebook_id;
+    let stored = app.store().notes(notebook).unwrap();
+    assert_eq!(stored[0].title, "Nota 3");
+    assert_eq!(stored, app.board().notes());
 }

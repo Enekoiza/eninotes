@@ -1,5 +1,148 @@
 //! Every user-facing string (es-ES, NFR-13), kept in one place.
+use eninotes_core::note::MAX_TITLE_CHARS;
+use jiff::{Timestamp, tz::TimeZone};
 
 pub const WINDOW_TITLE: &str = "Eninotes";
 pub const DROP_HERE: &str = "Soltar aquí";
 pub const SELECT_A_NOTE: &str = "Selecciona una nota";
+pub const INBOX: &str = "Entrada";
+pub const NEW_NOTE: &str = "Nueva nota";
+pub const UNTITLED: &str = "Sin título";
+pub const ERROR: &str = "No se ha podido completar la operación";
+pub const DISMISS: &str = "Cerrar";
+
+/// Shown, before closing, when the notes cannot be opened.
+pub fn startup_failed(folder: &str) -> String {
+    format!(
+        "No se han podido abrir las notas guardadas en «{folder}». Puede que el archivo esté dañado o que no se pueda escribir en esa carpeta. Eninotes se cerrará."
+    )
+}
+
+const MONTHS: [&str; 12] = [
+    "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic",
+];
+
+/// A stored timestamp as `5 dic 2026, 10:00` in the given zone.
+pub fn date_time(timestamp: &str, zone: &TimeZone) -> String {
+    let Ok(timestamp) = timestamp.parse::<Timestamp>() else {
+        return String::new();
+    };
+    let time = zone.to_datetime(timestamp);
+    format!(
+        "{} {} {}, {:02}:{:02}",
+        time.day(),
+        MONTHS[time.month() as usize - 1],
+        time.year(),
+        time.hour(),
+        time.minute()
+    )
+}
+
+pub const NEW_NOTEBOOK: &str = "Nueva libreta";
+pub const NOTEBOOK_NAME: &str = "Nombre de la libreta";
+pub const RENAME: &str = "Cambiar nombre";
+pub const COLOUR: &str = "Color";
+pub const NO_COLOUR: &str = "Sin color";
+pub const DELETE: &str = "Eliminar";
+pub const CONFIRM_DELETE: &str = "Mover a la papelera";
+pub const CANCEL: &str = "Cancelar";
+pub const SAVE: &str = "Guardar";
+pub const CLOSE_UNSAVED: &str = "No se han podido guardar los últimos cambios de la nota abierta. Si cierras ahora, se perderán.";
+pub const CLOSE_ANYWAY: &str = "Cerrar sin guardar";
+pub const MOVE_TO: &str = "Mover a";
+
+/// Notebook colours (FR-NB-07): name and `#RRGGBB`.
+pub const COLOURS: [(&str, &str); 6] = [
+    ("Rojo", "#EF4444"),
+    ("Naranja", "#F97316"),
+    ("Amarillo", "#EAB308"),
+    ("Verde", "#22C55E"),
+    ("Azul", "#3B82F6"),
+    ("Morado", "#A855F7"),
+];
+
+pub fn note_count(count: usize) -> String {
+    if count == 1 {
+        "1 nota".to_owned()
+    } else {
+        format!("{count} notas")
+    }
+}
+
+pub fn confirm_delete_notebook(name: &str) -> String {
+    format!("¿Mover a la papelera la libreta «{name}» y todas sus notas?")
+}
+
+pub const EDIT: &str = "Editar";
+pub const PREVIEW: &str = "Vista previa";
+pub const TITLE_FIELD: &str = "Título";
+pub const BODY_FIELD: &str = "Texto en Markdown";
+pub const BODY_NEAR_LIMIT: &str = "La nota está cerca del límite de 1 MB";
+pub const BODY_FULL: &str = "La nota ha llegado al límite de 1 MB: no cabe ese texto";
+
+pub const PIN: &str = "Fijar";
+pub const UNPIN: &str = "Dejar de fijar";
+pub const PINNED: &str = "Fijada";
+pub const DUPLICATE: &str = "Duplicar";
+const COPY_SUFFIX: &str = " (copia)";
+
+/// The title of a duplicate, kept within the title limit.
+pub fn copy_title(title: &str) -> String {
+    if title.is_empty() {
+        return String::new();
+    }
+    let room = MAX_TITLE_CHARS - COPY_SUFFIX.chars().count();
+    let kept: String = title.chars().take(room).collect();
+    format!("{kept}{COPY_SUFFIX}")
+}
+
+pub const SEARCH: &str = "Buscar";
+pub const ONLY_THIS_NOTEBOOK: &str = "Solo en esta libreta";
+pub const NO_RESULTS: &str = "No hay resultados";
+pub const TRASH: &str = "Papelera";
+pub const TRASH_EMPTY: &str = "La papelera está vacía";
+pub const TRASH_HINT: &str = "Los elementos se eliminan definitivamente a los 30 días";
+pub const EMPTY_TRASH: &str = "Vaciar papelera";
+pub const CONFIRM_EMPTY_TRASH: &str = "¿Eliminar definitivamente todo lo que hay en la papelera?";
+pub const DELETE_FOR_GOOD: &str = "Eliminar definitivamente";
+
+pub fn restore(name: &str) -> String {
+    format!("Restaurar «{name}»")
+}
+
+pub fn result_label(title: &str, notebook: &str) -> String {
+    format!("{title}, en {notebook}")
+}
+
+pub fn notebook_in_trash(name: &str, notes: usize) -> String {
+    format!("Libreta «{name}» ({})", note_count(notes))
+}
+pub const RESTORE: &str = "Restaurar";
+
+pub const THEME: &str = "Tema";
+pub const THEME_SYSTEM: &str = "Del sistema";
+pub const THEME_LIGHT: &str = "Claro";
+pub const THEME_DARK: &str = "Oscuro";
+
+pub const EXPORT: &str = "Exportar…";
+pub const IMPORT: &str = "Importar…";
+pub const EXPORT_ALL: &str = "Exportar todo…";
+
+pub fn exported(count: usize) -> String {
+    format!("Exportado: {}", note_count(count))
+}
+
+pub fn imported(count: usize, skipped: &[String]) -> String {
+    let mut message = format!("Importado: {}", note_count(count));
+    if !skipped.is_empty() {
+        message.push_str(&format!(". Sin importar: {}", skipped.join(", ")));
+    }
+    message
+}
+
+pub const CAPTURE: &str = "Captura rápida";
+pub const CAPTURE_TITLE_FIELD: &str = "Título de la captura";
+pub const CAPTURE_BODY_FIELD: &str = "Texto de la captura";
+pub const CAPTURE_HINT: &str = "Se guarda en «Entrada». Ctrl+Intro guarda; Esc descarta.";
+pub const HOTKEY_UNAVAILABLE: &str =
+    "No se ha podido registrar el atajo Ctrl+Mayús+Alt+N de la captura rápida";

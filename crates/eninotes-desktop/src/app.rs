@@ -1,220 +1,587 @@
-//! The M0 board: a wrapped grid of cards and a Markdown preview.
+//! The state of the app and the actions on it. The views are in `ui`.
 
-use eframe::egui::{
-    self, Align2, CentralPanel, Color32, DragAndDrop, FontId, Id, LayerId, Order, Painter, Panel,
-    Pos2, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
-    style::ScrollAnimation, vec2,
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
 };
-use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
-use eninotes_core::board::{Board, Card};
+
+use eframe::egui::{Context, ThemePreference, Ui, ViewportCommand};
+use egui_commonmark::CommonMarkCache;
+use eninotes_core::{
+    board::Board,
+    note::{Note, excerpt},
+    notebook::Notebook,
+    position::Position,
+};
+use global_hotkey::GlobalHotKeyManager;
+use jiff::tz::TimeZone;
 use uuid::Uuid;
 
 use crate::{
-    drop_target::{drop_gap, edge_scroll_speed},
-    strings,
+    hotkey,
+    store::{Error, Result, SearchHit, Store, Trash},
+    strings, transfer,
+    ui::{
+        capture::{self, Capture},
+        dialog::Dialog,
+        editor::{self, Editor, Tab},
+        settings,
+    },
 };
 
-const CARD_SIZE: Vec2 = vec2(200.0, 120.0);
-const SPACING: f32 = 12.0;
-const PADDING: f32 = 10.0;
-const ROUNDING: f32 = 8.0;
+const EXCERPT_LINES: usize = 4;
+const THEME_KEY: &str = "theme";
 
 pub struct App {
-    board: Board,
-    selected: Option<Uuid>,
-    markdown: CommonMarkCache,
+    pub(crate) store: Store,
+    pub(crate) notebooks: Vec<Notebook>,
+    /// Notes per notebook, for the sidebar.
+    pub(crate) counts: HashMap<Uuid, usize>,
+    pub(crate) dialog: Option<Dialog>,
+    /// The user chose to close although the open note could not be saved.
+    pub(crate) close_anyway: bool,
+    /// What is typed in the search box; results replace the board while set.
+    pub(crate) query: String,
+    pub(crate) only_current: bool,
+    pub(crate) hits: Vec<SearchHit>,
+    /// Loaded while the trash is on screen.
+    pub(crate) trash: Option<Trash>,
+    pub(crate) theme: ThemePreference,
+    /// Asks for a folder; the system dialog unless a test replaces it.
+    folder_picker: Box<dyn Fn() -> Option<PathBuf>>,
+    /// The outcome of the last export or import.
+    pub(crate) notice: Option<String>,
+    pub(crate) capture: Option<Capture>,
+    pub(crate) capture_requested: Arc<AtomicBool>,
+    /// Dropping it would unregister the hotkey.
+    hotkey: Option<GlobalHotKeyManager>,
+    /// The notebook on the board.
+    pub(crate) notebook: Uuid,
+    pub(crate) board: Board,
+    /// The note open in the right panel.
+    pub(crate) editor: Option<Editor>,
+    pub(crate) tab: Tab,
+    /// Where the notes of the last move were, for Ctrl+Z (FR-RO-06).
+    undo: Option<Vec<(Uuid, Position)>>,
+    pub(crate) time_zone: TimeZone,
+    pub(crate) markdown: CommonMarkCache,
+    /// Card excerpts, worked out when a card is first drawn.
+    excerpts: HashMap<Uuid, String>,
+    /// The last thing that went wrong, shown until dismissed.
+    pub(crate) error: Option<String>,
 }
 
 impl App {
-    pub fn new(board: Board) -> Self {
-        Self {
+    pub fn new(store: Store) -> Result<Self> {
+        let notebooks = store.notebooks()?;
+        let inbox = notebooks
+            .iter()
+            .find(|n| n.is_default)
+            .ok_or(Error::NotFound)?
+            .id;
+        let board = Board::new(store.notes(inbox)?);
+        let counts = store.note_counts()?;
+        let theme = settings::theme_from(store.setting(THEME_KEY)?.as_deref());
+        Ok(Self {
+            store,
+            notebooks,
+            counts,
+            dialog: None,
+            close_anyway: false,
+            query: String::new(),
+            only_current: false,
+            hits: Vec::new(),
+            trash: None,
+            theme,
+            folder_picker: Box::new(|| rfd::FileDialog::new().pick_folder()),
+            notice: None,
+            capture: None,
+            capture_requested: Arc::default(),
+            hotkey: None,
+            notebook: inbox,
             board,
-            selected: None,
+            editor: None,
+            tab: Tab::default(),
+            undo: None,
+            time_zone: TimeZone::system(),
             markdown: CommonMarkCache::default(),
+            excerpts: HashMap::new(),
+            error: None,
+        })
+    }
+
+    /// The app on the database at `path`. If it cannot be opened, `tell`
+    /// explains it to the user; the detail goes to the error output.
+    pub fn open_at(path: &Path, tell: impl FnOnce(&str)) -> Option<Self> {
+        match Store::open(path).and_then(Self::new) {
+            Ok(app) => Some(app),
+            Err(e) => {
+                eprintln!("cannot open {}: {e}", path.display());
+                let folder = path.parent().unwrap_or(path);
+                tell(&strings::startup_failed(&folder.display().to_string()));
+                None
+            }
         }
+    }
+
+    /// The zone dates are shown in.
+    pub fn with_time_zone(mut self, time_zone: TimeZone) -> Self {
+        self.time_zone = time_zone;
+        self
     }
 
     pub fn board(&self) -> &Board {
         &self.board
     }
 
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn selected(&self) -> Option<Uuid> {
+        self.editor.as_ref().map(|e| e.id)
+    }
+
+    /// Writes anything still unsaved; called when the app closes.
+    pub fn close(&mut self) {
+        self.flush();
+    }
+
+    /// What eframe runs before every frame, and alone while minimised:
+    /// due saves, the capture hotkey and the close guard.
+    pub fn tick(&mut self, ctx: &Context) {
+        editor::autosave(self, ctx);
+        capture::poll(self, ctx);
+        self.guard_close(ctx);
+    }
+
+    /// Keeps the window open while closing would lose text.
+    pub(crate) fn guard_close(&mut self, ctx: &Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        let capturing = self.capture.as_ref().is_some_and(Capture::has_text);
+        // Closing anyway gives up the note's text, not a capture typed since.
+        let saved = self.close_anyway || self.flush();
+        if saved && !capturing {
+            return;
+        }
+        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        if let Some(capture) = self.capture.as_mut().filter(|c| c.has_text()) {
+            capture.highlight_buttons();
+        }
+        // The capture is shown on top; the editor is dealt with on the next try.
+        if !saved && !capturing && self.dialog.is_none() {
+            self.dialog = Some(Dialog::CloseUnsaved);
+        }
+        // Minimised, nothing would be drawn to answer.
+        if ctx.input(|i| i.viewport().minimized) == Some(true) {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
+    pub(crate) fn set_theme(&mut self, theme: ThemePreference, stored: &str) {
+        self.theme = theme;
+        let saved = self.store.set_setting(THEME_KEY, stored);
+        self.report(saved);
+    }
+
+    /// Replaces the folder dialog.
+    pub fn set_folder_picker(&mut self, picker: Box<dyn Fn() -> Option<PathBuf>>) {
+        self.folder_picker = picker;
+    }
+
+    /// Exports one notebook, or all, to a folder the user picks.
+    pub(crate) fn export(&mut self, notebook: Option<Uuid>) {
+        self.flush();
+        let Some(folder) = (self.folder_picker)() else {
+            return;
+        };
+        let written = transfer::export(&self.store, notebook, &folder);
+        self.notice = self.report(written).map(strings::exported);
+    }
+
+    pub(crate) fn import(&mut self, notebook: Uuid) {
+        self.flush();
+        let Some(folder) = (self.folder_picker)() else {
+            return;
+        };
+        if notebook == self.notebook {
+            self.undo = None;
+        }
+        let done = transfer::import(&self.store, notebook, &folder);
+        self.notice = self
+            .report(done)
+            .map(|r| strings::imported(r.imported, &r.skipped));
+        self.reload();
+    }
+
+    /// Set to ask for the quick capture, as the global hotkey does.
+    pub fn capture_signal(&self) -> Arc<AtomicBool> {
+        self.capture_requested.clone()
+    }
+
+    /// Shows that the quick capture hotkey could not be registered.
+    pub fn hotkey_failed(&mut self) {
+        self.error = Some(strings::HOTKEY_UNAVAILABLE.to_owned());
+    }
+
+    /// Listens for Ctrl+Shift+Alt+N for as long as the app lives.
+    pub fn enable_hotkey(&mut self, ctx: &Context) {
+        match hotkey::register(ctx.clone(), self.capture_signal()) {
+            Ok(manager) => self.hotkey = Some(manager),
+            Err(e) => {
+                // The detail is for whoever reads the error output.
+                eprintln!("hotkey registration failed: {e}");
+                self.hotkey_failed();
+            }
+        }
+    }
+
+    /// Saves a quick capture to the Inbox; an empty one is just dropped.
+    /// Returns whether the text is safe.
+    pub(crate) fn save_capture(&mut self, title: &str, body: &str) -> bool {
+        if title.is_empty() && body.is_empty() {
+            return true;
+        }
+        let Some(inbox) = self.notebooks.iter().find(|n| n.is_default).map(|n| n.id) else {
+            return false;
+        };
+        if inbox == self.notebook {
+            self.undo = None;
+        }
+        self.flush();
+        let saved = self.store.create_note_with(inbox, title, body).map(drop);
+        let saved = self.report(saved).is_some();
+        self.reload();
+        saved
+    }
+
     pub fn show(&mut self, ui: &mut Ui) {
-        Panel::right("preview").default_size(420.0).show(ui, |ui| {
-            // Panels shrink to their content unless it claims the width.
-            ui.take_available_width();
-            self.preview(ui);
-        });
-        CentralPanel::default().show(ui, |ui| {
-            ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| self.grid(ui));
-        });
+        if ui.ctx().options(|o| o.theme_preference) != self.theme {
+            ui.ctx().set_theme(self.theme);
+        }
+        crate::ui::show(self, ui);
     }
 
-    fn preview(&mut self, ui: &mut Ui) {
-        let cards = self.board.cards();
-        let Some(card) = cards.iter().find(|c| Some(c.id) == self.selected) else {
-            ui.label(strings::SELECT_A_NOTE);
+    /// Keeps an error to show it instead of losing it.
+    pub(crate) fn report<T>(&mut self, result: Result<T>) -> Option<T> {
+        result
+            .map_err(|e| self.error = Some(format!("{}: {e}", strings::ERROR)))
+            .ok()
+    }
+
+    /// Reads the notebooks and the current board again.
+    pub(crate) fn reload(&mut self) {
+        let notebooks = self.store.notebooks();
+        if let Some(notebooks) = self.report(notebooks) {
+            self.notebooks = notebooks;
+        }
+        let counts = self.store.note_counts();
+        if let Some(counts) = self.report(counts) {
+            self.counts = counts;
+        }
+        let notes = self.store.notes(self.notebook);
+        if let Some(notes) = self.report(notes) {
+            self.board = Board::new(notes);
+            self.excerpts.clear();
+        }
+        self.run_search();
+        if self.trash.is_some() {
+            self.load_trash();
+        }
+    }
+
+    fn run_search(&mut self) {
+        let notebook = self.only_current.then_some(self.notebook);
+        let hits = self.store.search(&self.query, notebook);
+        self.hits = self.report(hits).unwrap_or_default();
+    }
+
+    /// The query or its scope changed.
+    pub(crate) fn search_changed(&mut self) {
+        // What was just typed must be findable.
+        self.flush();
+        self.trash = None;
+        self.run_search();
+    }
+
+    pub(crate) fn open_result(&mut self, notebook: Uuid, note: Uuid) {
+        // Leaving the results with text that cannot be saved would lose both.
+        if !self.flush() {
             return;
-        };
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            CommonMarkViewer::new().show(ui, &mut self.markdown, &card.body);
-        });
+        }
+        self.select_notebook(notebook);
+        self.open(note);
     }
 
-    fn grid(&mut self, ui: &mut Ui) {
-        let count = self.board.cards().len();
-        let dragged = DragAndDrop::payload::<Uuid>(ui.ctx()).map(|id| *id);
-        let step = CARD_SIZE + Vec2::splat(SPACING);
-        let columns = (((ui.available_width() + SPACING) / step.x) as usize).max(1);
-        // One spare slot while dragging, for the hole.
-        let rows = (count + usize::from(dragged.is_some())).div_ceil(columns);
-        let size = vec2(ui.available_width(), rows as f32 * step.y);
-        let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-        let slot = |index: usize| {
-            let cell = vec2((index % columns) as f32, (index / columns) as f32);
-            Rect::from_min_size(area.min + cell * step, CARD_SIZE)
-        };
-
-        // The gap is measured against the resting grid, so it cannot oscillate
-        // when the cards shift to open the hole.
-        let pointer = ui.input(|i| i.pointer.interact_pos());
-        let view = ui.clip_rect();
-        // The panel margin above and below the board still counts as the board,
-        // so a drag pushed to the window edge keeps scrolling and can drop.
-        let zone = Rect::from_x_y_ranges(view.x_range(), ui.ctx().content_rect().y_range());
-        let gap = dragged.and(pointer).filter(|p| zone.contains(*p)).map(|p| {
-            let p = Pos2::new(p.x, view.y_range().clamp(p.y));
-            drop_gap(p, &(0..count).map(slot).collect::<Vec<_>>())
-        });
-
-        for (index, card) in self.board.cards().iter().enumerate() {
-            let shifted = gap.is_some_and(|gap| index >= gap);
-            let rect = slot(index + usize::from(shifted));
-            let response = ui.interact(rect, Id::unique(card.id), Sense::click_and_drag());
-            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, card.title.as_str()));
-            if response.clicked() {
-                self.selected = Some(card.id);
-            }
-            if response.drag_started() {
-                response.dnd_set_drag_payload(card.id);
-            }
-            if ui.is_rect_visible(rect) {
-                let selected = self.selected == Some(card.id);
-                paint_card(ui, ui.painter(), rect, card, selected);
-                if dragged == Some(card.id) {
-                    let veil = ui.visuals().panel_fill.gamma_multiply(0.6);
-                    ui.painter().rect_filled(rect, ROUNDING, veil);
-                }
-            }
-        }
-
-        if let Some(gap) = gap {
-            paint_hole(ui, slot(gap));
-        }
-        if let Some(id) = dragged {
-            if let Some(pointer) = pointer {
-                self.paint_ghost(ui, id, pointer);
-            }
-            if ui.input(|i| i.pointer.any_released()) {
-                DragAndDrop::take_payload::<Uuid>(ui.ctx());
-                if let Some(gap) = gap {
-                    self.board.move_card(id, gap);
-                    ui.ctx().request_repaint();
-                }
-            } else if gap.is_some()
-                && let Some(pointer) = pointer
-            {
-                // Scroll when the drag nears the top or bottom of the board,
-                // at a speed independent of the frame rate.
-                let speed = edge_scroll_speed(pointer.y, view.y_range());
-                if speed != 0.0 {
-                    let dt = ui.input(|i| i.stable_dt).min(0.1);
-                    ui.scroll_with_delta_animation(vec2(0.0, speed * dt), ScrollAnimation::none());
-                    // Keep scrolling while the pointer is held still.
-                    ui.ctx().request_repaint();
-                }
-            }
-        }
-    }
-
-    /// The dragged card, floating under the pointer above everything else.
-    fn paint_ghost(&self, ui: &Ui, id: Uuid, pointer: Pos2) {
-        let Some(card) = self.board.cards().iter().find(|c| c.id == id) else {
+    pub(crate) fn show_trash(&mut self) {
+        if !self.close_note() {
             return;
-        };
-        let layer = LayerId::new(Order::Tooltip, Id::unique("drag-ghost"));
-        let rect = Rect::from_center_size(pointer, CARD_SIZE);
-        paint_card(ui, &ui.ctx().layer_painter(layer), rect, card, true);
+        }
+        self.query.clear();
+        let purged = self.store.purge_expired();
+        self.report(purged);
+        self.load_trash();
     }
-}
 
-fn paint_card(ui: &Ui, painter: &Painter, rect: Rect, card: &Card, selected: bool) {
-    let visuals = ui.visuals();
-    let stroke = if selected {
-        Stroke::new(2.0, visuals.selection.stroke.color)
-    } else {
-        visuals.widgets.noninteractive.bg_stroke
-    };
-    painter.rect(
-        rect,
-        ROUNDING,
-        visuals.faint_bg_color,
-        stroke,
-        StrokeKind::Inside,
-    );
+    fn load_trash(&mut self) {
+        let trash = self.store.trash();
+        self.trash = self.report(trash);
+    }
 
-    let inner = rect.shrink(PADDING);
-    let painter = painter.with_clip_rect(inner.intersect(painter.clip_rect()));
-    let title = painter.text(
-        inner.min,
-        Align2::LEFT_TOP,
-        &card.title,
-        FontId::proportional(16.0),
-        visuals.strong_text_color(),
-    );
-    let excerpt: Vec<&str> = card
-        .body
-        .lines()
-        .map(|line| line.trim_start_matches('#').trim())
-        .filter(|line| !line.is_empty())
-        .take(4)
-        .collect();
-    let galley = painter.layout(
-        excerpt.join("\n"),
-        FontId::proportional(13.0),
-        visuals.text_color(),
-        inner.width(),
-    );
-    painter.galley(
-        title.left_bottom() + vec2(0.0, 6.0),
-        galley,
-        Color32::PLACEHOLDER,
-    );
-}
+    pub(crate) fn delete_note(&mut self, id: Uuid) {
+        if !self.flush() {
+            return;
+        }
+        self.undo = None;
+        let deleted = self.store.delete_note(id);
+        if self.report(deleted).is_some() && self.selected() == Some(id) {
+            self.editor = None;
+        }
+        self.reload();
+    }
 
-fn paint_hole(ui: &mut Ui, rect: Rect) {
-    let response = ui.interact(rect, ui.scope_id().with("drop-hole"), Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, strings::DROP_HERE));
-    let accent = ui.visuals().selection.stroke.color;
-    ui.painter().rect(
-        rect,
-        ROUNDING,
-        ui.visuals().selection.bg_fill.gamma_multiply(0.3),
-        Stroke::new(2.0, accent),
-        StrokeKind::Inside,
-    );
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        strings::DROP_HERE,
-        FontId::proportional(14.0),
-        accent,
-    );
+    pub(crate) fn restore_note(&mut self, id: Uuid) {
+        self.undo = None;
+        let restored = self.store.restore_note(id);
+        self.report(restored);
+        self.reload();
+    }
+
+    pub(crate) fn restore_notebook(&mut self, id: Uuid) {
+        let restored = self.store.restore_notebook(id);
+        self.report(restored);
+        self.reload();
+    }
+
+    pub(crate) fn empty_trash(&mut self) {
+        let emptied = self.store.empty_trash();
+        self.report(emptied);
+        self.reload();
+    }
+
+    pub(crate) fn new_note(&mut self) {
+        if !self.flush() {
+            return;
+        }
+        self.undo = None;
+        let created = self.store.create_note(self.notebook);
+        if let Some(note) = self.report(created) {
+            let mut editor = Editor::new(&note);
+            editor.focus_title = true;
+            self.editor = Some(editor);
+            self.tab = Tab::Edit;
+            *self.counts.entry(self.notebook).or_default() += 1;
+            self.board.insert(note);
+        }
+    }
+
+    /// Opens a note of the current board, saving the one that was open.
+    pub(crate) fn open(&mut self, id: Uuid) {
+        if self.selected() == Some(id) || !self.flush() {
+            return;
+        }
+        if let Some(editor) = self.note(id).map(Editor::new) {
+            self.editor = Some(editor);
+        }
+    }
+
+    /// Whether it closed: a note that cannot be saved stays open.
+    pub(crate) fn close_note(&mut self) -> bool {
+        let saved = self.flush();
+        if saved {
+            self.editor = None;
+        }
+        saved
+    }
+
+    /// Saves the open note if it has unsaved changes, and returns whether
+    /// nothing is left unsaved. What could not be written is kept.
+    pub(crate) fn flush(&mut self) -> bool {
+        let Some(editor) = self.editor.as_ref().filter(|e| e.unsaved.is_some()) else {
+            return true;
+        };
+        let saved = self
+            .store
+            .update_note(editor.id, &editor.title, &editor.body);
+        let (id, title, body) = (editor.id, editor.title.clone(), editor.body.clone());
+        let Some(updated_at) = self.report(saved) else {
+            return false;
+        };
+        self.board.set_text(id, title, body, updated_at);
+        self.excerpts.remove(&id);
+        if let Some(editor) = self.editor.as_mut() {
+            editor.unsaved = None;
+        }
+        if !self.query.is_empty() {
+            self.run_search();
+        }
+        true
+    }
+
+    /// Drops a note into a gap of the board and saves the new order.
+    pub(crate) fn move_note(&mut self, id: Uuid, gap: usize) {
+        let before: Vec<_> = self
+            .board
+            .notes()
+            .iter()
+            .map(|n| (n.id, n.position.clone()))
+            .collect();
+        let changed = self.board.move_note(id, gap);
+        if changed.is_empty() {
+            return;
+        }
+        self.undo = Some(
+            before
+                .into_iter()
+                .filter(|(id, _)| changed.contains(id))
+                .collect(),
+        );
+        let saved = self.store.save_positions(&self.board, &changed);
+        if self.report(saved).is_none() {
+            // The screen must not show an order that was not saved.
+            self.reload();
+        }
+    }
+
+    /// Moves a note one place up or down (FR-RO-05).
+    pub(crate) fn step_note(&mut self, id: Uuid, down: bool) {
+        if let Some(index) = self.board.notes().iter().position(|n| n.id == id) {
+            // Gaps are counted with the note still in place.
+            let gap = if down {
+                index + 2
+            } else {
+                index.saturating_sub(1)
+            };
+            self.move_note(id, gap);
+        }
+    }
+
+    pub(crate) fn undo_move(&mut self) {
+        if let Some(positions) = self.undo.take() {
+            let restored = self.store.set_positions(&positions);
+            self.report(restored);
+            self.reload();
+        }
+    }
+
+    pub(crate) fn set_pinned(&mut self, id: Uuid, pinned: bool) {
+        self.undo = None;
+        self.flush();
+        let saved = self.store.set_pinned(id, pinned);
+        self.report(saved);
+        self.reload();
+    }
+
+    pub(crate) fn duplicate_note(&mut self, id: Uuid) {
+        self.undo = None;
+        self.flush();
+        let copied = self.store.duplicate_note(id);
+        self.report(copied);
+        self.reload();
+    }
+
+    pub(crate) fn select_notebook(&mut self, id: Uuid) {
+        self.trash = None;
+        self.query.clear();
+        if id != self.notebook {
+            if !self.close_note() {
+                return;
+            }
+            self.undo = None;
+            self.notebook = id;
+            self.reload();
+        }
+    }
+
+    pub(crate) fn create_notebook(&mut self, name: &str) {
+        let created = self.store.create_notebook(name);
+        if let Some(notebook) = self.report(created) {
+            self.select_notebook(notebook.id);
+        }
+    }
+
+    pub(crate) fn rename_notebook(&mut self, id: Uuid, name: &str) {
+        let renamed = self.store.rename_notebook(id, name);
+        self.report(renamed);
+        self.reload();
+    }
+
+    pub(crate) fn set_notebook_colour(&mut self, id: Uuid, colour: Option<&str>) {
+        let saved = self.store.set_notebook_color(id, colour);
+        self.report(saved);
+        self.reload();
+    }
+
+    pub(crate) fn move_notebook(&mut self, id: Uuid, gap: usize) {
+        let moved = self.store.move_notebook(id, gap);
+        self.report(moved);
+        self.reload();
+    }
+
+    pub(crate) fn delete_notebook(&mut self, id: Uuid) {
+        if !self.flush() {
+            return;
+        }
+        let deleted = self.store.delete_notebook(id);
+        if self.report(deleted).is_none() {
+            return;
+        }
+        if self.notebook == id
+            && let Some(inbox) = self.notebooks.iter().find(|n| n.is_default)
+        {
+            self.notebook = inbox.id;
+            self.editor = None;
+            self.undo = None;
+        }
+        self.reload();
+    }
+
+    pub(crate) fn move_to_notebook(&mut self, note: Uuid, notebook: Uuid) {
+        if !self.flush() {
+            return;
+        }
+        self.undo = None;
+        let moved = self.store.move_note_to_notebook(note, notebook);
+        if self.report(moved).is_some()
+            && self.selected() == Some(note)
+            && notebook != self.notebook
+        {
+            self.editor = None;
+        }
+        self.reload();
+    }
+
+    pub(crate) fn note(&self, id: Uuid) -> Option<&Note> {
+        self.board.notes().iter().find(|n| n.id == id)
+    }
+
+    /// A note of the board and its excerpt, worked out the first time.
+    pub(crate) fn card(&mut self, index: usize) -> (&Note, &str) {
+        let note = &self.board.notes()[index];
+        let excerpt = self
+            .excerpts
+            .entry(note.id)
+            .or_insert_with(|| excerpt(&note.body, EXCERPT_LINES));
+        (note, excerpt)
+    }
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    // Runs even while the window is minimised, so nothing waits to be saved.
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.tick(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.close();
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
 }
