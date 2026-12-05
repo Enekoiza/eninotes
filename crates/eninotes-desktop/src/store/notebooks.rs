@@ -218,7 +218,7 @@ fn changed_one(rows: u64) -> Result<()> {
     }
 }
 
-fn notebook(row: &SqliteRow) -> Result<Notebook> {
+pub(super) fn notebook(row: &SqliteRow) -> Result<Notebook> {
     Ok(Notebook {
         id: parse_id(row.try_get("id")?)?,
         name: row.try_get("name")?,

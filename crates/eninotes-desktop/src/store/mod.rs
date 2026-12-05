@@ -4,6 +4,7 @@
 mod error;
 mod notebooks;
 mod notes;
+mod trash;
 
 use std::{path::Path, str::FromStr};
 
@@ -17,6 +18,7 @@ use tokio::runtime::Runtime;
 use uuid::Uuid;
 
 pub use error::{Error, Result};
+pub use trash::{Trash, TrashedNote, TrashedNotebook};
 
 /// Where the current time comes from; tests supply their own.
 pub type Clock = Box<dyn Fn() -> Timestamp>;
@@ -60,6 +62,7 @@ impl Store {
             clock,
         };
         store.ensure_inbox()?;
+        store.purge_expired()?;
         Ok(store)
     }
 
