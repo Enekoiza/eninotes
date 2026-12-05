@@ -1,6 +1,6 @@
 //! The state of the app and the actions on it. The views are in `ui`.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf};
 
 use eframe::egui::{Context, ThemePreference, Ui};
 use egui_commonmark::CommonMarkCache;
@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::{
     store::{Error, Result, SearchHit, Store, Trash},
-    strings,
+    strings, transfer,
     ui::{
         dialog::Dialog,
         editor::{self, Editor, Tab},
@@ -39,6 +39,10 @@ pub struct App {
     /// Loaded while the trash is on screen.
     pub(crate) trash: Option<Trash>,
     pub(crate) theme: ThemePreference,
+    /// Asks for a folder; the system dialog unless a test replaces it.
+    folder_picker: Box<dyn Fn() -> Option<PathBuf>>,
+    /// The outcome of the last export or import.
+    pub(crate) notice: Option<String>,
     /// The notebook on the board.
     pub(crate) notebook: Uuid,
     pub(crate) board: Board,
@@ -76,6 +80,8 @@ impl App {
             hits: Vec::new(),
             trash: None,
             theme,
+            folder_picker: Box::new(|| rfd::FileDialog::new().pick_folder()),
+            notice: None,
             notebook: inbox,
             board,
             editor: None,
@@ -115,6 +121,34 @@ impl App {
         self.theme = theme;
         let saved = self.store.set_setting(THEME_KEY, stored);
         self.report(saved);
+    }
+
+    /// Replaces the folder dialog.
+    pub fn set_folder_picker(&mut self, picker: Box<dyn Fn() -> Option<PathBuf>>) {
+        self.folder_picker = picker;
+    }
+
+    /// Exports one notebook, or all, to a folder the user picks.
+    pub(crate) fn export(&mut self, notebook: Option<Uuid>) {
+        self.flush();
+        let Some(folder) = (self.folder_picker)() else {
+            return;
+        };
+        let written = transfer::export(&self.store, notebook, &folder);
+        self.notice = self.report(written).map(strings::exported);
+    }
+
+    pub(crate) fn import(&mut self, notebook: Uuid) {
+        self.flush();
+        let Some(folder) = (self.folder_picker)() else {
+            return;
+        };
+        let done = transfer::import(&self.store, notebook, &folder);
+        self.notice = self
+            .report(done)
+            .map(|r| strings::imported(r.imported, &r.skipped));
+        // Some notes may be in even if it stopped half way.
+        self.reload();
     }
 
     pub fn show(&mut self, ui: &mut Ui) {

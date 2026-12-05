@@ -114,3 +114,19 @@ pub const THEME: &str = "Tema";
 pub const THEME_SYSTEM: &str = "Del sistema";
 pub const THEME_LIGHT: &str = "Claro";
 pub const THEME_DARK: &str = "Oscuro";
+
+pub const EXPORT: &str = "Exportar…";
+pub const IMPORT: &str = "Importar…";
+pub const EXPORT_ALL: &str = "Exportar todo…";
+
+pub fn exported(count: usize) -> String {
+    format!("Exportado: {}", note_count(count))
+}
+
+pub fn imported(count: usize, skipped: &[String]) -> String {
+    let mut message = format!("Importado: {}", note_count(count));
+    if !skipped.is_empty() {
+        message.push_str(&format!(". Sin importar: {}", skipped.join(", ")));
+    }
+    message
+}

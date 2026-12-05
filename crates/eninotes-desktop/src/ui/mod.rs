@@ -23,6 +23,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
         });
     }
+    if let Some(notice) = app.notice.clone() {
+        Panel::bottom("notice").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(notice);
+                if ui.button(strings::DISMISS).clicked() {
+                    app.notice = None;
+                }
+            });
+        });
+    }
     Panel::left("sidebar").default_size(220.0).show(ui, |ui| {
         ui.take_available_width();
         sidebar::show(app, ui);

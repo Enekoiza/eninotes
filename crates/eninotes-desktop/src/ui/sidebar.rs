@@ -22,12 +22,18 @@ enum Action {
     Colour(Uuid, Option<&'static str>),
     MoveNote(Uuid, Uuid),
     MoveNotebook(Uuid, usize),
+    Export(Uuid),
+    Import(Uuid),
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     search_box(app, ui);
     Panel::bottom("sidebar_actions").show(ui, |ui| {
         super::settings::theme_menu(app, ui);
+        if ui.button(strings::EXPORT_ALL).clicked() {
+            app.export(None);
+            ui.ctx().request_repaint();
+        }
         if ui
             .selectable_label(app.trash.is_some(), strings::TRASH)
             .clicked()
@@ -102,6 +108,12 @@ fn list(app: &mut App, ui: &mut Ui) {
                     }
                 }
             });
+            if ui.button(strings::EXPORT).clicked() {
+                action = Some(Action::Export(notebook.id));
+            }
+            if ui.button(strings::IMPORT).clicked() {
+                action = Some(Action::Import(notebook.id));
+            }
             if !notebook.is_default && ui.button(strings::DELETE).clicked() {
                 action = Some(Action::Open(Dialog::delete_notebook(notebook)));
             }
@@ -115,6 +127,8 @@ fn list(app: &mut App, ui: &mut Ui) {
         Some(Action::Colour(id, colour)) => app.set_notebook_colour(id, colour),
         Some(Action::MoveNote(note, notebook)) => app.move_to_notebook(note, notebook),
         Some(Action::MoveNotebook(id, gap)) => app.move_notebook(id, gap),
+        Some(Action::Export(id)) => app.export(Some(id)),
+        Some(Action::Import(id)) => app.import(id),
         None => {}
     }
 }
