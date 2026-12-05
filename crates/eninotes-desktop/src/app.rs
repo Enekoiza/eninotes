@@ -2,13 +2,17 @@
 
 use eframe::egui::{
     self, Align2, CentralPanel, Color32, DragAndDrop, FontId, Id, LayerId, Order, Painter, Panel,
-    Pos2, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, vec2,
+    Pos2, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    style::ScrollAnimation, vec2,
 };
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use eninotes_core::board::{Board, Card};
 use uuid::Uuid;
 
-use crate::{drop_target::drop_gap, strings};
+use crate::{
+    drop_target::{drop_gap, edge_scroll_speed},
+    strings,
+};
 
 const CARD_SIZE: Vec2 = vec2(200.0, 120.0);
 const SPACING: f32 = 12.0;
@@ -75,10 +79,14 @@ impl App {
         // The gap is measured against the resting grid, so it cannot oscillate
         // when the cards shift to open the hole.
         let pointer = ui.input(|i| i.pointer.interact_pos());
-        let gap = dragged
-            .and(pointer)
-            .filter(|p| ui.clip_rect().contains(*p))
-            .map(|p| drop_gap(p, &(0..count).map(slot).collect::<Vec<_>>()));
+        let view = ui.clip_rect();
+        // The panel margin above and below the board still counts as the board,
+        // so a drag pushed to the window edge keeps scrolling and can drop.
+        let zone = Rect::from_x_y_ranges(view.x_range(), ui.ctx().content_rect().y_range());
+        let gap = dragged.and(pointer).filter(|p| zone.contains(*p)).map(|p| {
+            let p = Pos2::new(p.x, view.y_range().clamp(p.y));
+            drop_gap(p, &(0..count).map(slot).collect::<Vec<_>>())
+        });
 
         for (index, card) in self.board.cards().iter().enumerate() {
             let shifted = gap.is_some_and(|gap| index >= gap);
@@ -112,6 +120,18 @@ impl App {
                 DragAndDrop::take_payload::<Uuid>(ui.ctx());
                 if let Some(gap) = gap {
                     self.board.move_card(id, gap);
+                    ui.ctx().request_repaint();
+                }
+            } else if gap.is_some()
+                && let Some(pointer) = pointer
+            {
+                // Scroll when the drag nears the top or bottom of the board,
+                // at a speed independent of the frame rate.
+                let speed = edge_scroll_speed(pointer.y, view.y_range());
+                if speed != 0.0 {
+                    let dt = ui.input(|i| i.stable_dt).min(0.1);
+                    ui.scroll_with_delta_animation(vec2(0.0, speed * dt), ScrollAnimation::none());
+                    // Keep scrolling while the pointer is held still.
                     ui.ctx().request_repaint();
                 }
             }

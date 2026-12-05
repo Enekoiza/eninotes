@@ -1,4 +1,4 @@
-use eframe::egui::{Pos2, vec2};
+use eframe::egui::{Pos2, pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use eninotes_core::board::{Board, sample_cards};
 use eninotes_desktop::{app::App, strings};
@@ -71,6 +71,102 @@ fn placeholder_is_shown_while_dragging() {
     harness.drop_at(target);
     harness.run();
     assert!(harness.query_by_label(strings::DROP_HERE).is_none());
+}
+
+#[test]
+fn dragging_near_the_bottom_edge_scrolls_the_board() {
+    let mut harness = harness(200);
+    let near_bottom = pos2(100.0, 780.0);
+    let before = harness.get_by_label("Nota 2").rect();
+    // `step`, not `run`: scrolling repaints continuously while dragging.
+    start_drag(&mut harness, "Nota 1", near_bottom);
+    for _ in 0..5 {
+        harness.step();
+    }
+    let scrolled = harness.get_by_label("Nota 2").rect();
+    assert!(
+        scrolled.top() < before.top() - 100.0,
+        "moved from {before:?} to {scrolled:?}"
+    );
+
+    // It keeps scrolling while the pointer is held still.
+    for _ in 0..3 {
+        harness.step();
+    }
+    assert!(harness.get_by_label("Nota 2").rect().top() < scrolled.top());
+
+    harness.drop_at(near_bottom);
+    harness.run();
+    let cards = harness.state().board().cards();
+    let index = cards.iter().position(|c| c.title == "Nota 1").unwrap();
+    assert!(index > 20, "dropped at {index}");
+}
+
+#[test]
+fn dragging_into_the_margin_below_the_board_scrolls_and_drops() {
+    let mut harness = harness(200);
+    let in_margin = pos2(100.0, 795.0);
+    let before = harness.get_by_label("Nota 2").rect();
+    start_drag(&mut harness, "Nota 1", in_margin);
+    for _ in 0..5 {
+        harness.step();
+    }
+    let scrolled = harness.get_by_label("Nota 2").rect();
+    assert!(
+        scrolled.top() < before.top() - 100.0,
+        "moved from {before:?} to {scrolled:?}"
+    );
+
+    harness.drop_at(in_margin);
+    harness.run();
+    let cards = harness.state().board().cards();
+    let index = cards.iter().position(|c| c.title == "Nota 1").unwrap();
+    assert!(index > 20, "dropped at {index}");
+}
+
+#[test]
+fn dropping_below_the_window_cancels() {
+    let mut harness = harness(200);
+    let outside = pos2(100.0, 850.0);
+    let before = harness.get_by_label("Nota 2").rect();
+    let order = first_titles(&harness, 200);
+    start_drag(&mut harness, "Nota 1", outside);
+    for _ in 0..5 {
+        harness.step();
+    }
+    assert_eq!(harness.get_by_label("Nota 2").rect(), before);
+
+    harness.drop_at(outside);
+    harness.run();
+    assert_eq!(first_titles(&harness, 200), order);
+}
+
+#[test]
+fn hovering_near_the_edge_without_dragging_does_not_scroll() {
+    let mut harness = harness(200);
+    let before = harness.get_by_label("Nota 2").rect();
+    harness.hover_at(pos2(100.0, 780.0));
+    for _ in 0..5 {
+        harness.step();
+    }
+    assert_eq!(harness.get_by_label("Nota 2").rect(), before);
+}
+
+#[test]
+fn dragging_over_the_preview_does_not_scroll_the_board() {
+    let mut harness = harness(200);
+    let over_preview = pos2(1000.0, 780.0);
+    let before = harness.get_by_label("Nota 2").rect();
+    let order = first_titles(&harness, 200);
+    start_drag(&mut harness, "Nota 1", over_preview);
+    for _ in 0..5 {
+        harness.step();
+    }
+    assert_eq!(harness.get_by_label("Nota 2").rect(), before);
+
+    harness.drop_at(over_preview);
+    harness.run();
+    assert_eq!(first_titles(&harness, 200), order);
 }
 
 #[test]
