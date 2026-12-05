@@ -4,6 +4,7 @@
 mod error;
 mod notebooks;
 mod notes;
+mod search;
 mod trash;
 
 use std::{path::Path, str::FromStr};
@@ -18,6 +19,7 @@ use tokio::runtime::Runtime;
 use uuid::Uuid;
 
 pub use error::{Error, Result};
+pub use search::{Fragment, SearchHit};
 pub use trash::{Trash, TrashedNote, TrashedNotebook};
 
 /// Where the current time comes from; tests supply their own.
