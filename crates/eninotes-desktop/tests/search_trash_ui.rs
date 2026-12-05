@@ -54,6 +54,18 @@ fn shows_highlighted_results() {
 }
 
 #[test]
+fn search_keeps_the_focus_when_a_bar_appears() {
+    let mut ui = app();
+    search(&mut ui, "anual");
+    ui.state_mut().hotkey_failed();
+    ui.run();
+
+    ui.get_by_label(strings::SEARCH).type_text("zzz");
+    ui.run();
+    ui.get_by_label(strings::NO_RESULTS);
+}
+
+#[test]
 fn opening_result_selects_note() {
     let mut ui = app();
     search(&mut ui, "anual");
@@ -108,14 +120,15 @@ fn a_result_does_not_open_over_unsaved_text() {
         "CREATE TRIGGER full_disk BEFORE UPDATE OF body ON notes
          BEGIN SELECT RAISE(ABORT, 'disk full'); END",
     );
-    // `run` would never settle while the save keeps being retried. The error
-    // bar takes the focus as it appears, so it is let out before searching.
-    for (field, text) in [(strings::BODY_FIELD, "x"), (strings::SEARCH, "anual")] {
-        ui.get_by_label(field).focus();
-        ui.step();
-        ui.get_by_label(field).type_text(text);
-        ui.run_steps(3);
-    }
+    // `run` would never settle while the save keeps being retried.
+    ui.get_by_label(strings::BODY_FIELD).focus();
+    ui.step();
+    ui.get_by_label(strings::BODY_FIELD).type_text("x");
+    ui.step();
+    ui.get_by_label(strings::SEARCH).focus();
+    ui.step();
+    ui.get_by_label(strings::SEARCH).type_text("anual");
+    ui.run_steps(3);
 
     let result = strings::result_label("Memoria", "Trabajo");
     ui.get_by_label(&result).click();

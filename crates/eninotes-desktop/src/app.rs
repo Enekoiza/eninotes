@@ -206,6 +206,9 @@ impl App {
         let Some(folder) = (self.folder_picker)() else {
             return;
         };
+        if notebook == self.notebook {
+            self.undo = None;
+        }
         let done = transfer::import(&self.store, notebook, &folder);
         self.notice = self
             .report(done)
@@ -244,6 +247,9 @@ impl App {
         let Some(inbox) = self.notebooks.iter().find(|n| n.is_default).map(|n| n.id) else {
             return false;
         };
+        if inbox == self.notebook {
+            self.undo = None;
+        }
         self.flush();
         let saved = self.store.create_note_with(inbox, title, body).map(drop);
         let saved = self.report(saved).is_some();
@@ -337,6 +343,7 @@ impl App {
     }
 
     pub(crate) fn restore_note(&mut self, id: Uuid) {
+        self.undo = None;
         let restored = self.store.restore_note(id);
         self.report(restored);
         self.reload();
@@ -358,6 +365,7 @@ impl App {
         if !self.flush() {
             return;
         }
+        self.undo = None;
         let created = self.store.create_note(self.notebook);
         if let Some(note) = self.report(created) {
             let mut editor = Editor::new(&note);

@@ -1,5 +1,7 @@
 mod common;
 
+use std::sync::atomic::Ordering;
+
 use common::{
     TestStore,
     ui::{UiTest, start, with_notes},
@@ -120,6 +122,50 @@ fn ctrl_z_after_deleting_the_notebook_does_nothing() {
     let notes = store.notes(work).unwrap();
     let found: Vec<_> = notes.iter().map(|n| n.title.as_str()).collect();
     assert_eq!(found, ["A", "C", "B"]);
+}
+
+#[test]
+fn ctrl_z_after_a_new_note_does_nothing() {
+    let mut ui = with_notes(4);
+    ui.get_by_label("Nota 1").click();
+    ui.run();
+    press(&mut ui, Modifiers::ALT, Key::ArrowDown);
+    assert_eq!(titles(&ui), ["Nota 2", "Nota 1", "Nota 3", "Nota 4"]);
+    ui.get_by_label(strings::NEW_NOTE).click();
+    ui.run();
+    // Takes the focus from the title field.
+    ui.get_by_label("Nota 3").click();
+    ui.run();
+
+    press(&mut ui, Modifiers::COMMAND, Key::Z);
+
+    assert_eq!(titles(&ui), ["", "Nota 2", "Nota 1", "Nota 3", "Nota 4"]);
+}
+
+#[test]
+fn ctrl_z_after_a_quick_capture_does_nothing() {
+    let mut ui = with_notes(4);
+    ui.get_by_label("Nota 1").click();
+    ui.run();
+    press(&mut ui, Modifiers::ALT, Key::ArrowDown);
+    assert_eq!(titles(&ui), ["Nota 2", "Nota 1", "Nota 3", "Nota 4"]);
+    ui.state().capture_signal().store(true, Ordering::SeqCst);
+    ui.run();
+    ui.get_by_label(strings::CAPTURE_TITLE_FIELD).focus();
+    ui.step();
+    ui.get_by_label(strings::CAPTURE_TITLE_FIELD)
+        .type_text("Idea");
+    ui.step();
+    press(&mut ui, Modifiers::COMMAND, Key::Enter);
+    ui.get_by_label("Nota 3").click();
+    ui.run();
+
+    press(&mut ui, Modifiers::COMMAND, Key::Z);
+
+    assert_eq!(
+        titles(&ui),
+        ["Idea", "Nota 2", "Nota 1", "Nota 3", "Nota 4"]
+    );
 }
 
 #[test]

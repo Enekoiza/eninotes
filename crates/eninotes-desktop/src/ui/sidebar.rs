@@ -53,6 +53,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 fn search_box(app: &mut App, ui: &mut Ui) {
     let field = ui.add(
         TextEdit::singleline(&mut app.query)
+            .id_salt("search")
             .hint_text(strings::SEARCH)
             .desired_width(f32::INFINITY),
     );
