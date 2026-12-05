@@ -7,6 +7,7 @@ use common::{
 use egui_kittest::kittest::Queryable;
 use eninotes_core::note::MAX_BODY_BYTES;
 use eninotes_desktop::strings;
+use sqlx::{ConnectOptions, Connection, sqlite::SqliteConnectOptions};
 
 /// Two notes, the first one open.
 fn app(first_body: &str) -> UiTest {
@@ -106,4 +107,41 @@ fn blocks_oversized_body() {
     type_body(&mut ui, "12");
     ui.run_steps(4);
     assert_eq!(stored(&ui, "Abierta").len(), MAX_BODY_BYTES - 1);
+}
+
+/// Runs one statement on the database behind the app's back.
+fn sql(ui: &UiTest, statement: &'static str) {
+    let options = SqliteConnectOptions::new().filename(ui.dir.path().join("eninotes.db"));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut db = options.connect().await.unwrap();
+        sqlx::query(statement).execute(&mut db).await.unwrap();
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn a_failed_save_keeps_the_text() {
+    let mut ui = app("");
+    sql(
+        &ui,
+        "CREATE TRIGGER full_disk BEFORE UPDATE OF body ON notes
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    );
+    type_body(&mut ui, "uno");
+    ui.run_steps(5);
+    ui.get_by_label(strings::DISMISS);
+
+    // Leaving the note would lose what could not be written.
+    let open = ui.state().selected();
+    ui.get_by_label("Otra").click();
+    ui.run_steps(3);
+    assert_eq!(ui.state().selected(), open);
+
+    sql(&ui, "DROP TRIGGER full_disk");
+    ui.run_steps(8);
+    assert_eq!(stored(&ui, "Abierta"), "uno");
 }

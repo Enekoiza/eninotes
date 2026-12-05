@@ -54,7 +54,13 @@ pub fn autosave(app: &mut App, ctx: &Context) {
     let now = ctx.input(|i| i.time);
     let due = (last + PAUSE_SECONDS).min(since + LONGEST_SECONDS);
     if now >= due {
-        app.flush();
+        if !app.flush()
+            && let Some(editor) = app.editor.as_mut()
+        {
+            // Try again after another pause, not on every frame.
+            editor.unsaved = Some((now, now));
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(PAUSE_SECONDS));
+        }
     } else {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(due - now));
     }

@@ -253,7 +253,9 @@ impl App {
     }
 
     pub(crate) fn show_trash(&mut self) {
-        self.close_note();
+        if !self.close_note() {
+            return;
+        }
         self.query.clear();
         let purged = self.store.purge_expired();
         self.report(purged);
@@ -266,8 +268,10 @@ impl App {
     }
 
     pub(crate) fn delete_note(&mut self, id: Uuid) {
+        if !self.flush() {
+            return;
+        }
         self.undo = None;
-        self.flush();
         let deleted = self.store.delete_note(id);
         if self.report(deleted).is_some() && self.selected() == Some(id) {
             self.editor = None;
@@ -294,9 +298,11 @@ impl App {
     }
 
     pub(crate) fn new_note(&mut self) {
+        if !self.flush() {
+            return;
+        }
         let created = self.store.create_note(self.notebook);
         if let Some(note) = self.report(created) {
-            self.flush();
             let mut editor = Editor::new(&note);
             editor.focus_title = true;
             self.editor = Some(editor);
@@ -308,32 +314,35 @@ impl App {
 
     /// Opens a note of the current board, saving the one that was open.
     pub(crate) fn open(&mut self, id: Uuid) {
-        if self.selected() == Some(id) {
+        if self.selected() == Some(id) || !self.flush() {
             return;
         }
-        self.flush();
         if let Some(editor) = self.note(id).map(Editor::new) {
             self.editor = Some(editor);
         }
     }
 
-    pub(crate) fn close_note(&mut self) {
-        self.flush();
-        self.editor = None;
+    /// Whether it closed: a note that cannot be saved stays open.
+    pub(crate) fn close_note(&mut self) -> bool {
+        let saved = self.flush();
+        if saved {
+            self.editor = None;
+        }
+        saved
     }
 
-    /// Saves the open note if it has unsaved changes. They are kept for
-    /// another try if writing fails.
-    pub(crate) fn flush(&mut self) {
+    /// Saves the open note if it has unsaved changes, and returns whether
+    /// nothing is left unsaved. What could not be written is kept.
+    pub(crate) fn flush(&mut self) -> bool {
         let Some(editor) = self.editor.as_ref().filter(|e| e.unsaved.is_some()) else {
-            return;
+            return true;
         };
         let saved = self
             .store
             .update_note(editor.id, &editor.title, &editor.body);
         let (id, title, body) = (editor.id, editor.title.clone(), editor.body.clone());
         let Some(updated_at) = self.report(saved) else {
-            return;
+            return false;
         };
         self.board.set_text(id, title, body, updated_at);
         self.excerpts.remove(&id);
@@ -343,6 +352,7 @@ impl App {
         if !self.query.is_empty() {
             self.run_search();
         }
+        true
     }
 
     /// Drops a note into a gap of the board and saves the new order.
@@ -410,7 +420,9 @@ impl App {
         self.trash = None;
         self.query.clear();
         if id != self.notebook {
-            self.close_note();
+            if !self.close_note() {
+                return;
+            }
             self.undo = None;
             self.notebook = id;
             self.reload();
@@ -443,7 +455,9 @@ impl App {
     }
 
     pub(crate) fn delete_notebook(&mut self, id: Uuid) {
-        self.flush();
+        if !self.flush() {
+            return;
+        }
         let deleted = self.store.delete_notebook(id);
         if self.report(deleted).is_none() {
             return;
@@ -458,8 +472,10 @@ impl App {
     }
 
     pub(crate) fn move_to_notebook(&mut self, note: Uuid, notebook: Uuid) {
+        if !self.flush() {
+            return;
+        }
         self.undo = None;
-        self.flush();
         let moved = self.store.move_note_to_notebook(note, notebook);
         if self.report(moved).is_some()
             && self.selected() == Some(note)
