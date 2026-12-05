@@ -1,5 +1,7 @@
 //! The notes of one notebook, in board order.
 
+use std::ops::Range;
+
 use uuid::Uuid;
 
 use crate::{note::Note, position::Position};
@@ -19,8 +21,23 @@ impl Board {
         &self.notes
     }
 
+    /// The key that puts a note first in its group (FR-NT-01).
+    pub fn top_position(&self, pinned: bool) -> Position {
+        let first = self.notes[self.group(pinned)].first();
+        Position::between(None, first.map(|n| &n.position))
+            .expect("an open lower bound always has room")
+    }
+
+    pub fn insert(&mut self, note: Note) {
+        let at = self
+            .notes
+            .partition_point(|n| sort_key(n) < sort_key(&note));
+        self.notes.insert(at, note);
+    }
+
     /// Moves a card into the gap before the card currently at `gap`;
-    /// `gap == len` appends. Returns whether anything changed.
+    /// `gap == len` appends. Returns whether anything changed. A note stays
+    /// among the pinned or unpinned notes, whichever it belongs to.
     ///
     /// Only the moved card gets a new position (FR-RO-03), except when it lands
     /// between cards sharing one key (two offline PCs): no key fits there, so
@@ -29,7 +46,8 @@ impl Board {
         let Some(from) = self.notes.iter().position(|c| c.id == id) else {
             return false;
         };
-        let gap = gap.min(self.notes.len());
+        let group = self.group(self.notes[from].pinned);
+        let gap = gap.clamp(group.start, group.end);
         let to = if gap > from { gap - 1 } else { gap };
         if to == from {
             return false;
@@ -40,13 +58,25 @@ impl Board {
         true
     }
 
+    /// The indexes of the pinned or of the unpinned notes.
+    fn group(&self, pinned: bool) -> Range<usize> {
+        let split = self.notes.partition_point(|n| n.pinned);
+        if pinned {
+            0..split
+        } else {
+            split..self.notes.len()
+        }
+    }
+
     /// Gives `cards[at]`, and any card tied with its left neighbour, fresh keys.
     fn rekey(&mut self, at: usize) {
-        let mut lower = at.checked_sub(1).map(|i| self.notes[i].position.clone());
-        let end = (at + 1..self.notes.len())
+        // Keys are only compared within a group.
+        let group = self.group(self.notes[at].pinned);
+        let mut lower = (at > group.start).then(|| self.notes[at - 1].position.clone());
+        let end = (at + 1..group.end)
             .find(|&i| lower.as_ref().is_none_or(|l| self.notes[i].position > *l))
-            .unwrap_or(self.notes.len());
-        let upper = self.notes.get(end).map(|c| c.position.clone());
+            .unwrap_or(group.end);
+        let upper = self.notes[..group.end].get(end).map(|n| n.position.clone());
         for note in &mut self.notes[at..end] {
             note.position = Position::between(lower.as_ref(), upper.as_ref())
                 .expect("upper bound sorts after every new key");
@@ -55,8 +85,8 @@ impl Board {
     }
 }
 
-fn sort_key(card: &Note) -> (&Position, Uuid) {
-    (&card.position, card.id)
+fn sort_key(note: &Note) -> (bool, &Position, Uuid) {
+    (!note.pinned, &note.position, note.id)
 }
 
 const SAMPLE_MARKDOWN: &str = "# Nota de ejemplo
@@ -222,6 +252,45 @@ mod tests {
                 .windows(2)
                 .all(|w| w[0].position < w[1].position)
         );
+    }
+
+    fn pinned_board(titles: &[&str], pinned: &[&str]) -> Board {
+        let mut notes = board(titles).notes().to_vec();
+        for note in &mut notes {
+            note.pinned = pinned.contains(&note.title.as_str());
+        }
+        Board::new(notes)
+    }
+
+    #[test]
+    fn pinned_sort_first() {
+        let board = pinned_board(&["a", "b", "c", "d"], &["c", "d"]);
+        assert_eq!(titles(&board), "cdab");
+    }
+
+    #[test]
+    fn move_is_clamped_to_its_group() {
+        // Shown as "cdab": c and d are pinned and have the larger keys.
+        let mut board = pinned_board(&["a", "b", "c", "d"], &["c", "d"]);
+        assert!(board.move_note(id_of(&board, "c"), 4));
+        assert_eq!(titles(&board), "dcab");
+        assert!(board.move_note(id_of(&board, "b"), 0));
+        assert_eq!(titles(&board), "dcba");
+        // The keys still reproduce this order after a reload.
+        assert_eq!(titles(&Board::new(board.notes().to_vec())), "dcba");
+    }
+
+    #[test]
+    fn new_note_goes_to_top() {
+        let mut board = pinned_board(&["a", "b", "c"], &["c"]);
+        let mut new = card(9, &board.top_position(false), "n");
+        board.insert(new.clone());
+        assert_eq!(titles(&board), "cnab");
+        new = card(10, &board.top_position(true), "p");
+        new.pinned = true;
+        board.insert(new);
+        assert_eq!(titles(&board), "pcnab");
+        assert_eq!(titles(&Board::new(board.notes().to_vec())), "pcnab");
     }
 
     #[test]
