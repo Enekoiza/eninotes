@@ -40,8 +40,8 @@ jobs:
             http://127.0.0.1:8200/v1/secret/data/eninotes/test
           echo '{"address":"http://127.0.0.1:8200","path":"secret/eninotes/test"}' \
             > crates/eninotes-server/test-vault.json
-      - run: cargo clippy -p eninotes-core -p eninotes-proto -p eninotes-server --all-targets -- -D warnings
-      - run: cargo test -p eninotes-core -p eninotes-proto -p eninotes-server
+      - run: cargo clippy --locked -p eninotes-core -p eninotes-proto -p eninotes-server --all-targets -- -D warnings
+      - run: cargo test --locked -p eninotes-core -p eninotes-proto -p eninotes-server
         env:
           VAULT_TOKEN: ci-root
 
