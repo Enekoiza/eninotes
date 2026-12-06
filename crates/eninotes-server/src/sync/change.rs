@@ -9,7 +9,10 @@ use eninotes_core::{
 use eninotes_proto::{Change, Entity, Group};
 use uuid::Uuid;
 
-use crate::error::ApiError;
+use crate::{
+    clock::{civil_from_days, days_from_civil},
+    error::ApiError,
+};
 
 const MAX_TIMESTAMP_CHARS: usize = 40;
 /// The width of the `position` columns.
@@ -62,62 +65,101 @@ fn timestamp(index: usize, field: &str, text: &str) -> Result<String, ApiError> 
             format!("`{field}` must have 1 to {MAX_TIMESTAMP_CHARS} characters"),
         ));
     }
-    if !is_rfc3339(text) {
-        return Err(bad(
+    normalise_timestamp(text).ok_or_else(|| {
+        bad(
             index,
             format!("`{field}` must be an RFC 3339 time such as 2026-12-06T10:00:00Z"),
-        ));
-    }
-    Ok(text.to_owned())
+        )
+    })
 }
 
-/// `YYYY-MM-DDTHH:MM:SS[.F{1,9}](Z|+HH:MM|-HH:MM)`, ASCII only.
-fn is_rfc3339(text: &str) -> bool {
+/// Checks `YYYY-MM-DDTHH:MM:SS[.F{1,9}](Z|+HH:MM|-HH:MM)` (ASCII only) and returns
+/// the instant in UTC as `YYYY-MM-DDTHH:MM:SS.mmmZ`. The fraction is cut, not
+/// rounded, to milliseconds; a leap second becomes second 59.
+fn normalise_timestamp(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
-    let digits = |from: usize, len: usize| -> Option<u32> {
+    let digits = |from: usize, len: usize| -> Option<i64> {
         let part = bytes.get(from..from + len)?;
         part.iter().all(u8::is_ascii_digit).then(|| {
             part.iter()
-                .fold(0, |sum, digit| sum * 10 + u32::from(digit - b'0'))
+                .fold(0, |sum, digit| sum * 10 + i64::from(digit - b'0'))
         })
     };
     let literal = |at: usize, expected: u8| bytes.get(at) == Some(&expected);
-    let in_range = |value: Option<u32>, low: u32, high: u32| {
-        value.is_some_and(|value| (low..=high).contains(&value))
+    let in_range = |value: Option<i64>, low: i64, high: i64| {
+        value.filter(|value| (low..=high).contains(value))
     };
-    if !(in_range(digits(0, 4), 0, 9999)
-        && literal(4, b'-')
-        && in_range(digits(5, 2), 1, 12)
+    let year = in_range(digits(0, 4), 0, 9999)?;
+    let month = in_range(digits(5, 2), 1, 12)?;
+    let day = in_range(digits(8, 2), 1, 31)?;
+    let hour = in_range(digits(11, 2), 0, 23)?;
+    let minute = in_range(digits(14, 2), 0, 59)?;
+    let second = in_range(digits(17, 2), 0, 60)?.min(59);
+    if !(literal(4, b'-')
         && literal(7, b'-')
-        && in_range(digits(8, 2), 1, 31)
         && literal(10, b'T')
-        && in_range(digits(11, 2), 0, 23)
         && literal(13, b':')
-        && in_range(digits(14, 2), 0, 59)
-        && literal(16, b':')
-        && in_range(digits(17, 2), 0, 60))
+        && literal(16, b':'))
     {
-        return false;
+        return None;
     }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if day > days_in_month {
+        return None;
+    }
+
     let mut at = 19;
+    let mut millis = 0;
     if literal(at, b'.') {
         let fraction = bytes[at + 1..]
             .iter()
             .take_while(|byte| byte.is_ascii_digit())
             .count();
         if !(1..=9).contains(&fraction) {
-            return false;
+            return None;
         }
+        let kept = fraction.min(3);
+        millis = digits(at + 1, kept)? * 10_i64.pow(3 - kept as u32);
         at += 1 + fraction;
     }
-    if literal(at, b'Z') {
-        return at + 1 == bytes.len();
+    let offset_minutes = if literal(at, b'Z') {
+        if at + 1 != bytes.len() {
+            return None;
+        }
+        0
+    } else {
+        let sign = if literal(at, b'+') {
+            1
+        } else if literal(at, b'-') {
+            -1
+        } else {
+            return None;
+        };
+        let hours = in_range(digits(at + 1, 2), 0, 23)?;
+        let minutes = in_range(digits(at + 4, 2), 0, 59)?;
+        if !literal(at + 3, b':') || at + 6 != bytes.len() {
+            return None;
+        }
+        sign * (hours * 60 + minutes)
+    };
+
+    let seconds = days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second
+        - offset_minutes * 60;
+    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
+    if !(0..=9999).contains(&year) {
+        return None;
     }
-    (literal(at, b'+') || literal(at, b'-'))
-        && in_range(digits(at + 1, 2), 0, 23)
-        && literal(at + 3, b':')
-        && in_range(digits(at + 4, 2), 0, 59)
-        && at + 6 == bytes.len()
+    let of_day = seconds.rem_euclid(86_400);
+    let (hour, minute, second) = (of_day / 3600, of_day % 3600 / 60, of_day % 60);
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z"
+    ))
 }
 
 fn position(index: usize, text: &str) -> Result<String, ApiError> {
@@ -253,5 +295,90 @@ fn require_every_group(index: usize, parsed: &Parsed) -> Result<(), ApiError> {
     match missing.iter().find(|(_, absent)| *absent) {
         Some((label, _)) => Err(bad(index, format!("a new row needs `{label}`"))),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalise_timestamp;
+
+    fn normalised(text: &str) -> Option<String> {
+        normalise_timestamp(text)
+    }
+
+    #[test]
+    fn keeps_the_desktop_format() {
+        assert_eq!(
+            normalised("2026-12-06T10:00:00.123Z").as_deref(),
+            Some("2026-12-06T10:00:00.123Z")
+        );
+    }
+
+    #[test]
+    fn pads_and_truncates_the_fraction() {
+        for (text, expected) in [
+            ("2026-12-06T10:00:00Z", "2026-12-06T10:00:00.000Z"),
+            ("2026-12-06T10:00:00.1Z", "2026-12-06T10:00:00.100Z"),
+            ("2026-12-06T10:00:00.123456789Z", "2026-12-06T10:00:00.123Z"),
+            ("2026-12-31T23:59:59.9999Z", "2026-12-31T23:59:59.999Z"),
+        ] {
+            assert_eq!(normalised(text).as_deref(), Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn converts_offsets_to_utc() {
+        for (text, expected) in [
+            ("2026-12-06T11:30:00+01:00", "2026-12-06T10:30:00.000Z"),
+            ("2026-01-01T00:30:00+01:00", "2025-12-31T23:30:00.000Z"),
+            ("2024-02-28T23:30:00-01:00", "2024-02-29T00:30:00.000Z"),
+            ("2026-02-28T23:30:00-01:00", "2026-03-01T00:30:00.000Z"),
+            ("2026-12-06T10:00:00-00:00", "2026-12-06T10:00:00.000Z"),
+        ] {
+            assert_eq!(normalised(text).as_deref(), Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn rejects_days_the_month_does_not_have() {
+        for text in [
+            "2026-02-29T10:00:00Z",
+            "2026-02-31T10:00:00Z",
+            "2026-04-31T10:00:00Z",
+            "1900-02-29T10:00:00Z",
+        ] {
+            assert_eq!(normalised(text), None, "{text}");
+        }
+        for text in ["2000-02-29T10:00:00Z", "2024-02-29T10:00:00Z"] {
+            assert!(normalised(text).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn clamps_a_leap_second() {
+        assert_eq!(
+            normalised("2016-12-31T23:59:60Z").as_deref(),
+            Some("2016-12-31T23:59:59.000Z")
+        );
+    }
+
+    #[test]
+    fn rejects_instants_outside_years_0000_to_9999() {
+        assert_eq!(normalised("0000-01-01T00:00:00+00:01"), None);
+        assert_eq!(normalised("9999-12-31T23:59:30-00:01"), None);
+    }
+
+    #[test]
+    fn rejects_malformed_text() {
+        for text in [
+            "2026-12-06T10:00:00Zé",
+            "yesterday",
+            "2026-13-06T10:00:00Z",
+            "2026-12-06 10:00:00Z",
+            "2026-12-06T10:00:00",
+            "2026-12-06T10:00:00.Z",
+        ] {
+            assert_eq!(normalised(text), None, "{text}");
+        }
     }
 }

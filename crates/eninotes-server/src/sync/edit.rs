@@ -151,7 +151,7 @@ async fn edit_note(
     };
 
     // The verdicts come first: they do not depend on the revisions handed out below.
-    let verdict = |rule: Rule, group: &str, deletes: bool| -> Result<Verdict, ApiError> {
+    let verdict = |rule: Rule, group: &str| -> Result<Verdict, ApiError> {
         let (rev, writer) = stored(&row, group)?;
         Ok(decide(
             rule,
@@ -162,23 +162,23 @@ async fn edit_note(
             Change {
                 base_rev,
                 device: &device.id,
-                deletes,
+                deletes: false,
             },
         ))
     };
     let content = groups
         .content
         .as_ref()
-        .map(|_| verdict(Rule::Copy, "content", false))
+        .map(|_| verdict(Rule::Copy, "content"))
         .transpose()?;
     let placement = groups
         .placement
         .as_ref()
-        .map(|_| verdict(Rule::LastArrival, "placement", false))
+        .map(|_| verdict(Rule::LastArrival, "placement"))
         .transpose()?;
     let flags = groups
         .pinned
-        .map(|_| verdict(Rule::LastArrival, "flags", false))
+        .map(|_| verdict(Rule::LastArrival, "flags"))
         .transpose()?;
     let lifecycle = groups
         .deleted_at
@@ -377,7 +377,7 @@ async fn edit_notebook(
         .ok_or_else(|| not_found(index))?;
     let groups = &change.groups;
     let row_rev: i64 = row.try_get("rev")?;
-    let verdict = |rule: Rule, group: &str, deletes: bool| -> Result<Verdict, ApiError> {
+    let verdict = |rule: Rule, group: &str| -> Result<Verdict, ApiError> {
         let (rev, writer) = stored(&row, group)?;
         Ok(decide(
             rule,
@@ -388,24 +388,24 @@ async fn edit_notebook(
             Change {
                 base_rev,
                 device: &device.id,
-                deletes,
+                deletes: false,
             },
         ))
     };
     let name = groups
         .name
         .as_ref()
-        .map(|_| verdict(Rule::LastArrival, "name", false))
+        .map(|_| verdict(Rule::LastArrival, "name"))
         .transpose()?;
     let position = groups
         .position
         .as_ref()
-        .map(|_| verdict(Rule::LastArrival, "position", false))
+        .map(|_| verdict(Rule::LastArrival, "position"))
         .transpose()?;
     let color = groups
         .color
         .as_ref()
-        .map(|_| verdict(Rule::LastArrival, "color", false))
+        .map(|_| verdict(Rule::LastArrival, "color"))
         .transpose()?;
     let lifecycle = groups
         .deleted_at

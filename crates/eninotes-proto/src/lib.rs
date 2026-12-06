@@ -76,6 +76,8 @@ pub enum Group {
         color: Option<String>,
     },
     Lifecycle {
+        /// RFC 3339. The server stores and returns it in UTC as
+        /// `YYYY-MM-DDTHH:MM:SS.mmmZ`, cutting the fraction to milliseconds.
         deleted_at: Option<String>,
     },
 }
@@ -92,8 +94,12 @@ pub struct Change {
     /// which must then carry every group but `lifecycle`.
     pub base_rev: Option<i64>,
     /// Required for a new row.
+    /// RFC 3339. The server stores and returns it in UTC as
+    /// `YYYY-MM-DDTHH:MM:SS.mmmZ`, cutting the fraction to milliseconds.
     #[serde(default)]
     pub created_at: Option<String>,
+    /// RFC 3339. The server stores and returns it in UTC as
+    /// `YYYY-MM-DDTHH:MM:SS.mmmZ`, cutting the fraction to milliseconds.
     pub updated_at: String,
     /// Only read when a notebook is created.
     #[serde(default)]
@@ -140,9 +146,11 @@ pub struct NotebookRow {
     pub position: String,
     pub color: Option<String>,
     pub is_default: bool,
+    /// UTC, `YYYY-MM-DDTHH:MM:SS.mmmZ`.
     pub created_at: String,
+    /// UTC, `YYYY-MM-DDTHH:MM:SS.mmmZ`.
     pub updated_at: String,
-    /// Set on a tombstone.
+    /// Set on a tombstone. UTC, `YYYY-MM-DDTHH:MM:SS.mmmZ`.
     pub deleted_at: Option<String>,
     pub rev: i64,
 }
@@ -156,9 +164,11 @@ pub struct NoteRow {
     pub body: String,
     pub position: String,
     pub pinned: bool,
+    /// UTC, `YYYY-MM-DDTHH:MM:SS.mmmZ`.
     pub created_at: String,
+    /// UTC, `YYYY-MM-DDTHH:MM:SS.mmmZ`.
     pub updated_at: String,
-    /// Set on a tombstone.
+    /// Set on a tombstone. UTC, `YYYY-MM-DDTHH:MM:SS.mmmZ`.
     pub deleted_at: Option<String>,
     pub rev: i64,
 }

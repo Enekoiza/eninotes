@@ -124,7 +124,7 @@ async fn includes_tombstones() {
     let page = pulled(&app, &token, "since=2").await;
 
     assert_eq!(page["notes"].as_array().unwrap().len(), 1);
-    assert_eq!(page["notes"][0]["deleted_at"], "2026-12-06T11:00:00Z");
+    assert_eq!(page["notes"][0]["deleted_at"], "2026-12-06T11:00:00.000Z");
     assert_eq!(page["notes"][0]["title"], "Note 0");
 }
 
@@ -240,4 +240,37 @@ async fn pages_are_cut_by_size_as_well_as_by_count() {
     seen.dedup();
     assert_eq!(seen.len(), 11);
     assert_eq!(since, 11);
+}
+
+#[tokio::test]
+async fn notes_keep_the_size_of_their_text() {
+    let app = TestApp::start().await;
+    let token = app.login("PC").await.access_token;
+    let (notebook, note) = (new_id(), new_id());
+    let pushed = app
+        .push(
+            &token,
+            &[
+                notebook_change(&notebook, "Inbox", "80"),
+                note_change(&note, &notebook, "Título", "é\n\"x", "80"),
+            ],
+        )
+        .await;
+    assert_eq!(pushed.status().as_u16(), 200);
+    let size = || async {
+        sqlx::query_scalar::<_, i64>("SELECT text_bytes FROM notes WHERE id = ?")
+            .bind(&note)
+            .fetch_one(&app.db.pool)
+            .await
+            .unwrap()
+    };
+
+    assert_eq!(size().await, 12);
+
+    let content = json!([{ "group": "content", "title": "T", "body": "ñññ" }]);
+    let edited = app
+        .push(&token, &[edit_change("note", &note, 2, content)])
+        .await;
+    assert_eq!(edited.status().as_u16(), 200);
+    assert_eq!(size().await, 7);
 }

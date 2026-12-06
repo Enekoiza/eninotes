@@ -17,7 +17,9 @@ use crate::{
 
 const DEFAULT_LIMIT: i64 = 500;
 const MAX_LIMIT: i64 = 500;
-/// Note text a page carries before it is cut; one row always goes, whatever its size.
+/// Roughly how much note text a page carries before it is cut: titles and bodies
+/// in UTF-8 as stored, not as JSON, where escaping can make them larger. One row
+/// always goes, whatever its size.
 const MAX_PAGE_BYTES: i64 = 8 * 1024 * 1024;
 
 #[derive(Deserialize, IntoParams)]
@@ -96,8 +98,7 @@ pub(super) async fn pull(
     .map(|row| (row.rev, row.into()))
     .collect();
     let sizes: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT rev, CAST(OCTET_LENGTH(title) + OCTET_LENGTH(body) AS SIGNED) AS bytes
-         FROM notes WHERE user_id = ? AND rev > ? ORDER BY rev LIMIT ?",
+        "SELECT rev, text_bytes FROM notes WHERE user_id = ? AND rev > ? ORDER BY rev LIMIT ?",
     )
     .bind(&device.user)
     .bind(params.since)

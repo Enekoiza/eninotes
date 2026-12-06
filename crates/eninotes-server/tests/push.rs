@@ -587,8 +587,25 @@ async fn a_device_may_delete_a_note_it_just_edited_in_the_same_push() {
     assert_eq!(results[1]["outcome"], "applied");
     assert_eq!(
         p.note_row(&p.note).await.3.as_deref(),
-        Some("2026-12-06T11:00:00Z")
+        Some("2026-12-06T11:00:00.000Z")
     );
+}
+
+#[tokio::test]
+async fn a_delete_applies_after_this_device_overwrote_an_unseen_move() {
+    let p = pair().await;
+    let to = |position: &str| json!([{ "group": "placement", "notebook_id": p.notebook, "position": position }]);
+
+    let moved = p.edit(&p.b, 2, to("8080")).await;
+    let overwritten = p.edit(&p.a, 2, to("808080")).await;
+    let deleted = p.edit(&p.a, 2, delete_group()).await;
+
+    assert_eq!(moved["outcome"], "applied");
+    assert_eq!(overwritten["outcome"], "merged");
+    assert_eq!(deleted["outcome"], "applied");
+    let row = p.note_row(&p.note).await;
+    assert_eq!(row.2, "808080");
+    assert!(row.3.is_some());
 }
 
 #[tokio::test]
@@ -602,6 +619,9 @@ async fn malformed_timestamps_are_a_400() {
         "2026-12-06 10:00:00Z",
         "2026-12-06T10:00:00",
         "2026-12-06T10:00:00.Z",
+        "2026-02-31T10:00:00Z",
+        "2026-02-29T10:00:00Z",
+        "0000-01-01T00:00:00+01:00",
     ];
     for field in ["updated_at", "created_at"] {
         for value in bad {
@@ -642,6 +662,7 @@ async fn rfc3339_timestamps_with_fractions_and_offsets_are_accepted() {
         "2026-12-06T10:00:00.123Z",
         "2026-12-06T10:00:00.123456789Z",
         "2026-12-06T10:00:00+01:00",
+        "2024-02-29T10:00:00Z",
     ] {
         let mut change = notebook_change(&new_id(), "Inbox", "80");
         change["updated_at"] = json!(value);
@@ -650,6 +671,51 @@ async fn rfc3339_timestamps_with_fractions_and_offsets_are_accepted() {
 
         assert_eq!(response.status().as_u16(), 200, "{value}");
     }
+}
+
+#[tokio::test]
+async fn timestamps_are_stored_in_utc_with_milliseconds() {
+    let app = TestApp::start().await;
+    let token = app.login("PC").await.access_token;
+    let id = new_id();
+    let mut change = notebook_change(&id, "Inbox", "80");
+    change["created_at"] = json!("2026-12-06T11:30:00+01:00");
+    change["updated_at"] = json!("2026-12-06T10:00:00.123456789Z");
+    assert_eq!(app.push(&token, &[change]).await.status().as_u16(), 200);
+
+    let times: (String, String) =
+        sqlx::query_as("SELECT created_at, updated_at FROM notebooks WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&app.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        times,
+        (
+            "2026-12-06T10:30:00.000Z".to_owned(),
+            "2026-12-06T10:00:00.123Z".to_owned()
+        )
+    );
+
+    let groups = json!([{ "group": "lifecycle", "deleted_at": "2026-12-06T12:00:00+01:00" }]);
+    let response = app
+        .push(&token, &[edit_change("notebook", &id, 1, groups)])
+        .await;
+    assert_eq!(response.status().as_u16(), 200);
+    let deleted_at: Option<String> =
+        sqlx::query_scalar("SELECT deleted_at FROM notebooks WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&app.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(deleted_at.as_deref(), Some("2026-12-06T11:00:00.000Z"));
+
+    let pulled: Value = app.pull(&token, "since=0").await.json().await.unwrap();
+    let row = &pulled["notebooks"][0];
+    assert_eq!(row["created_at"], "2026-12-06T10:30:00.000Z");
+    // The delete edit moved `updated_at` on, normalised from its own `WHEN`.
+    assert_eq!(row["updated_at"], "2026-12-06T10:00:00.000Z");
+    assert_eq!(row["deleted_at"], "2026-12-06T11:00:00.000Z");
 }
 
 #[tokio::test]

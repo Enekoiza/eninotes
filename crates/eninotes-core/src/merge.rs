@@ -9,8 +9,6 @@ pub enum Rule {
     Copy,
     /// Placement, flags, names and colours: the last change to arrive wins.
     LastArrival,
-    /// Lifecycle: an edit wins over a delete. Settled by [`decide_lifecycle`].
-    EditWins,
 }
 
 /// The revision stored for the group, and the device that wrote it.
@@ -43,6 +41,8 @@ pub enum Verdict {
     Skip,
 }
 
+/// Settles a pushed change to one field group other than lifecycle, which
+/// [`decide_lifecycle`] settles. `change.deletes` is not read here.
 pub fn decide(rule: Rule, stored: Stored<'_>, change: Change<'_>) -> Verdict {
     // Nothing happened to the group since the device saw it, or the device
     // itself is the one that moved it on.
@@ -52,14 +52,14 @@ pub fn decide(rule: Rule, stored: Stored<'_>, change: Change<'_>) -> Verdict {
     match rule {
         Rule::Copy => Verdict::Copy,
         Rule::LastArrival => Verdict::Overwrite,
-        Rule::EditWins if change.deletes => Verdict::Skip,
-        Rule::EditWins => Verdict::Apply,
     }
 }
 
 /// Lifecycle: an edit wins over a delete. A delete loses when any group of the
-/// row was written by another device after `base_rev`; the device's own later
-/// writes do not count. A restore always applies.
+/// row was last written by another device after `base_rev`. Groups this device
+/// wrote last do not count, even where it overwrote, by last arrival, an edit
+/// it never saw: that edit was already superseded and does not save the row.
+/// A restore always applies.
 pub fn decide_lifecycle(groups: &[Stored<'_>], change: Change<'_>) -> Verdict {
     let unseen = groups
         .iter()
@@ -101,7 +101,7 @@ mod tests {
 
     #[test]
     fn accepts_a_change_based_on_the_current_revision() {
-        for rule in [Rule::Copy, Rule::LastArrival, Rule::EditWins] {
+        for rule in [Rule::Copy, Rule::LastArrival] {
             assert_eq!(
                 decide(rule, stored(5, OTHER), change(5, ME, false)),
                 Verdict::Apply,
@@ -113,18 +113,30 @@ mod tests {
                 "{rule:?}"
             );
         }
+        assert_eq!(
+            decide_lifecycle(&[stored(5, OTHER)], change(5, ME, false)),
+            Verdict::Apply
+        );
+        assert_eq!(
+            decide_lifecycle(&[stored(5, OTHER)], change(9, ME, true)),
+            Verdict::Apply
+        );
     }
 
     #[test]
     fn accepts_a_stale_change_from_the_same_device() {
         // The device edited the group again before it learned its own earlier revision.
-        for rule in [Rule::Copy, Rule::LastArrival, Rule::EditWins] {
+        for rule in [Rule::Copy, Rule::LastArrival] {
             assert_eq!(
                 decide(rule, stored(7, ME), change(5, ME, true)),
                 Verdict::Apply,
                 "{rule:?}"
             );
         }
+        assert_eq!(
+            decide_lifecycle(&[stored(7, ME)], change(5, ME, true)),
+            Verdict::Apply
+        );
     }
 
     #[test]
@@ -147,12 +159,12 @@ mod tests {
     fn edit_wins_over_delete() {
         // Someone else edited the note after this device last saw it: the delete loses.
         assert_eq!(
-            decide(Rule::EditWins, stored(7, OTHER), change(5, ME, true)),
+            decide_lifecycle(&[stored(7, OTHER)], change(5, ME, true)),
             Verdict::Skip
         );
         // Restoring is never the losing side.
         assert_eq!(
-            decide(Rule::EditWins, stored(7, OTHER), change(5, ME, false)),
+            decide_lifecycle(&[stored(7, OTHER)], change(5, ME, false)),
             Verdict::Apply
         );
     }
@@ -168,6 +180,17 @@ mod tests {
         assert_eq!(
             decide_lifecycle(&groups, change(5, ME, true)),
             Verdict::Skip
+        );
+    }
+
+    #[test]
+    fn a_delete_applies_after_this_device_overwrote_an_unseen_edit() {
+        // OTHER moved the note at 3; ME overwrote that move by last arrival at 4.
+        // OTHER's edit was already superseded, so it does not save the row.
+        let groups = [stored(2, ME), stored(4, ME), stored(2, ME), stored(2, ME)];
+        assert_eq!(
+            decide_lifecycle(&groups, change(2, ME, true)),
+            Verdict::Apply
         );
     }
 
