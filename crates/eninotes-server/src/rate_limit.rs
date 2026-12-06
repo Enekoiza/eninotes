@@ -2,6 +2,11 @@
 //! Every address together is also limited, so many addresses (an IPv6 block, say)
 //! cannot add up to a brute force on the single account.
 //!
+//! The shared limit cannot be drained by one address, but four or more at full
+//! speed can, and then the owner gets 429 on new sign-ins until they stop.
+//! Devices already signed in are not affected: refreshing has no limit. That is
+//! the price of capping the total attempts a day.
+//!
 //! The address is the one the reverse proxy reports in `X-Forwarded-For`, so the
 //! server must only listen where the proxy can reach it.
 
@@ -26,6 +31,7 @@ const SECONDS_PER_ATTEMPT: u64 = 12;
 // SECONDS_PER_ATTEMPT), so a single address can never drain the shared one.
 const GLOBAL_BURST: u32 = 20;
 const GLOBAL_SECONDS_PER_ATTEMPT: u64 = 4;
+const _: () = assert!(GLOBAL_SECONDS_PER_ATTEMPT < SECONDS_PER_ATTEMPT && GLOBAL_BURST > BURST);
 const CLEANUP: Duration = Duration::from_secs(60);
 
 /// Applies the limit to every route already in `router`.

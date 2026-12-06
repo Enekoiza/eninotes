@@ -177,14 +177,16 @@ async fn all_addresses_together_share_a_limit() {
 }
 
 #[tokio::test]
-async fn one_address_cannot_use_up_the_shared_limit() {
+async fn attempts_turned_away_by_address_do_not_use_the_shared_limit() {
     let app = TestApp::start().await;
     let wrong = credentials(EMAIL, "wrong", "PC");
 
-    // One address pushing as hard as it is allowed to.
+    // One address pushing past its own limit: the last three never reach the shared one.
+    let mut statuses = Vec::new();
     for _ in 0..8 {
-        app.post("/v1/auth/login", &wrong).await;
+        statuses.push(app.post("/v1/auth/login", &wrong).await.status().as_u16());
     }
+    assert_eq!(statuses, [401, 401, 401, 401, 401, 429, 429, 429]);
 
     let elsewhere = app
         .client
