@@ -21,7 +21,9 @@ use uuid::Uuid;
 use crate::{
     hotkey,
     store::{Error, Result, SearchHit, Store, Trash},
-    strings, transfer,
+    strings,
+    sync::{SignIn, SignInError, SyncService},
+    transfer,
     ui::{
         capture::{self, Capture},
         dialog::Dialog,
@@ -70,6 +72,8 @@ pub struct App {
     excerpts: HashMap<Uuid, String>,
     /// The last thing that went wrong, shown until dismissed.
     pub(crate) error: Option<String>,
+    /// Absent where there is nothing to sync with, as in most tests.
+    pub(crate) sync: Option<Box<dyn SyncService>>,
 }
 
 impl App {
@@ -108,6 +112,7 @@ impl App {
             markdown: CommonMarkCache::default(),
             excerpts: HashMap::new(),
             error: None,
+            sync: None,
         })
     }
 
@@ -128,6 +133,12 @@ impl App {
     /// The zone dates are shown in.
     pub fn with_time_zone(mut self, time_zone: TimeZone) -> Self {
         self.time_zone = time_zone;
+        self
+    }
+
+    /// Connects the app to a sync (SRS 6).
+    pub fn with_sync(mut self, sync: Box<dyn SyncService>) -> Self {
+        self.sync = Some(sync);
         self
     }
 
@@ -154,6 +165,10 @@ impl App {
         editor::autosave(self, ctx);
         capture::poll(self, ctx);
         self.guard_close(ctx);
+        if self.sync.as_ref().is_some_and(|sync| sync.take_updates()) {
+            // What arrived is not a local change: it must not trigger a round.
+            self.refresh();
+        }
     }
 
     /// Keeps the window open while closing would lose text.
@@ -274,8 +289,46 @@ impl App {
             .ok()
     }
 
-    /// Reads the notebooks and the current board again.
+    /// Reads the notebooks and the current board again, after a local change.
     pub(crate) fn reload(&mut self) {
+        self.refresh();
+        self.sync_changed();
+    }
+
+    /// Lets the sync know something changed here (FR-SY-02).
+    fn sync_changed(&self) {
+        if let Some(sync) = &self.sync {
+            sync.local_change();
+        }
+    }
+
+    pub(crate) fn sync_status(&self) -> Option<(eninotes_sync::Status, bool)> {
+        self.sync
+            .as_ref()
+            .map(|sync| (sync.status(), sync.is_signed_in()))
+    }
+
+    pub(crate) fn sync_now(&self) {
+        if let Some(sync) = &self.sync {
+            sync.sync_now();
+        }
+    }
+
+    pub(crate) fn sign_in(&mut self, request: &SignIn) -> std::result::Result<(), SignInError> {
+        match self.sync.as_mut() {
+            Some(sync) => sync.sign_in(request),
+            None => Err(SignInError::Other(String::new())),
+        }
+    }
+
+    pub(crate) fn sign_out(&mut self) {
+        if let Some(sync) = self.sync.as_mut() {
+            sync.sign_out();
+        }
+    }
+
+    /// Reads the notebooks and the current board again.
+    fn refresh(&mut self) {
         let notebooks = self.store.notebooks();
         if let Some(notebooks) = self.report(notebooks) {
             self.notebooks = notebooks;
@@ -377,6 +430,7 @@ impl App {
             self.tab = Tab::Edit;
             *self.counts.entry(self.notebook).or_default() += 1;
             self.board.insert(note);
+            self.sync_changed();
         }
     }
 
@@ -420,6 +474,7 @@ impl App {
         if !self.query.is_empty() {
             self.run_search();
         }
+        self.sync_changed();
         true
     }
 
@@ -502,6 +557,7 @@ impl App {
         let created = self.store.create_notebook(name);
         if let Some(notebook) = self.report(created) {
             self.select_notebook(notebook.id);
+            self.sync_changed();
         }
     }
 

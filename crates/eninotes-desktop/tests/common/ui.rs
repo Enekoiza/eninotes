@@ -36,10 +36,17 @@ impl DerefMut for UiTest {
 
 /// Starts the app on whatever the test has put in the store.
 pub fn start(test: TestStore) -> UiTest {
+    start_with(test, |app| app)
+}
+
+/// As `start`, after `configure` has set the app up.
+pub fn start_with(test: TestStore, configure: impl FnOnce(App) -> App) -> UiTest {
     let TestStore { store, clock, dir } = test;
-    let app = App::new(store)
-        .expect("load the store")
-        .with_time_zone(TimeZone::UTC);
+    let app = configure(
+        App::new(store)
+            .expect("load the store")
+            .with_time_zone(TimeZone::UTC),
+    );
     let mut harness = Harness::builder()
         .with_size(vec2(WIDTH, HEIGHT))
         // egui_commonmark draws its copy button with a glyph that only system
