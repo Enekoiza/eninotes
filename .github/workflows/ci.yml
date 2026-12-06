@@ -25,12 +25,14 @@ jobs:
           --health-retries=20
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: bash deploy/test-deploy.sh
       - run: rustup update stable && rustup default stable
       # A throwaway Vault, so the tests read their connection string as they do locally.
       - name: Start a development Vault
         run: |
-          docker run -d --name vault -p 8200:8200 -e VAULT_DEV_ROOT_TOKEN_ID=ci-root hashicorp/vault:latest
+          docker run -d --name vault -p 8200:8200 -e VAULT_DEV_ROOT_TOKEN_ID=ci-root hashicorp/vault:2.1.0
           curl --retry 20 --retry-delay 1 --retry-all-errors -fsS http://127.0.0.1:8200/v1/sys/health
           curl -fsS -H "X-Vault-Token: ci-root" \
             -d '{"data":{"database_url":"mysql://root:root@127.0.0.1:3306/mysql"}}' \
@@ -46,6 +48,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: rustup update stable && rustup default stable
       - run: cargo fmt --all --check
       - run: cargo clippy -p eninotes-desktop --all-targets -- -D warnings
@@ -61,6 +65,8 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: rustup update stable && rustup default stable
       - run: cargo build --release --locked -p eninotes-server
       # See deploy/README.md. The key can only run the deployment script.
