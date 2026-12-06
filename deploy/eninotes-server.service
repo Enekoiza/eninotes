@@ -1,0 +1,26 @@
+# Copy to /etc/systemd/system/ and set the address of your Vault.
+[Unit]
+Description=Eninotes sync server
+Wants=network-online.target
+After=network-online.target mysql.service
+
+[Service]
+User=eninotes
+# Holds VAULT_TOKEN. systemd reads it as root; the service user cannot.
+EnvironmentFile=/etc/eninotes/token
+ExecStart=/usr/local/bin/eninotes-server --vault-addr https://vault.example.com --vault-path secret/eninotes/server
+Restart=on-failure
+RestartSec=5
+# SIGINT makes the server finish the requests it is handling before it stops.
+KillSignal=SIGINT
+TimeoutStopSec=30
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

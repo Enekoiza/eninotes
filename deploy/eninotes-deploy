@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Reads the new server binary on stdin, installs it and restarts the service,
+# restoring the previous binary if the new one does not answer.
+#
+# Installed as /usr/local/sbin/eninotes-deploy and run with sudo, without
+# arguments. The optional argument is a directory prefix used by the tests.
+set -euo pipefail
+
+bin="${1:-}/usr/local/bin/eninotes-server"
+previous="$bin.previous"
+service=eninotes-server
+health=http://127.0.0.1:8080/health
+
+check_health() {
+    curl --fail --silent --max-time 2 "$health" > /dev/null
+}
+
+wait_until_healthy() {
+    for _ in $(seq 30); do
+        if check_health; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+restart() {
+    # A binary that kept crashing leaves the unit refusing to start again.
+    systemctl reset-failed "$service" || true
+    systemctl restart "$service" || true
+    wait_until_healthy
+}
+
+new=$(mktemp "$bin.XXXXXX")
+trap 'rm -f "$new"' EXIT
+cat > "$new"
+if [[ ! -s $new ]]; then
+    echo "the received binary is empty" >&2
+    exit 1
+fi
+
+if [[ -f $bin ]] && cmp --silent "$new" "$bin"; then
+    if check_health; then
+        echo "unchanged: nothing to do"
+        exit 0
+    fi
+    # The saved copy comes from an older deployment: not something to go back to.
+    rm -f "$previous"
+elif [[ -f $bin ]]; then
+    cp -p "$bin" "$previous"
+fi
+
+chmod 755 "$new"
+mv "$new" "$bin"
+
+if restart; then
+    echo "deployed"
+    exit 0
+fi
+
+echo "the new binary does not answer on $health" >&2
+if [[ -f $previous ]]; then
+    mv "$previous" "$bin"
+    if restart; then
+        echo "the previous binary is running again" >&2
+    else
+        echo "the previous binary does not answer either" >&2
+    fi
+fi
+exit 1
