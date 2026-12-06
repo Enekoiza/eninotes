@@ -1,0 +1,178 @@
+//! When a sync starts: on start, every interval, shortly after the last local
+//! change, and on request (FR-SY-02, FR-SY-05).
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+use eninotes_sync::{Error, Scheduler, Status, Summary, Timing};
+
+const INTERVAL: Duration = Duration::from_millis(400);
+const DEBOUNCE: Duration = Duration::from_millis(80);
+
+fn timing() -> Timing {
+    Timing {
+        interval: INTERVAL,
+        debounce: DEBOUNCE,
+    }
+}
+
+fn counting() -> (
+    Arc<AtomicUsize>,
+    impl FnMut() -> Result<Summary, Error> + Send + 'static,
+) {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let seen = runs.clone();
+    (runs, move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        Ok(Summary::default())
+    })
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < until, "timed out waiting for {what}");
+        sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn it_syncs_as_soon_as_it_starts() {
+    let (runs, run) = counting();
+    let scheduler = Scheduler::spawn(timing(), run, |_, _| {});
+    wait_for("the first sync", || runs.load(Ordering::SeqCst) == 1);
+    wait_for("synced", || scheduler.status() == Status::Synced);
+}
+
+#[test]
+fn it_syncs_again_every_interval() {
+    let (runs, run) = counting();
+    let _scheduler = Scheduler::spawn(timing(), run, |_, _| {});
+    wait_for("three syncs", || runs.load(Ordering::SeqCst) >= 3);
+}
+
+#[test]
+fn a_local_change_syncs_after_the_quiet_period_and_each_change_restarts_it() {
+    let (runs, run) = counting();
+    let scheduler = Scheduler::spawn(
+        Timing {
+            interval: Duration::from_secs(60),
+            debounce: DEBOUNCE,
+        },
+        run,
+        |_, _| {},
+    );
+    wait_for("the first sync", || runs.load(Ordering::SeqCst) == 1);
+
+    // Changes keep coming faster than the quiet period: nothing is sent yet.
+    for _ in 0..4 {
+        scheduler.local_change();
+        sleep(DEBOUNCE / 2);
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    wait_for("the sync after the last change", || {
+        runs.load(Ordering::SeqCst) == 2
+    });
+    sleep(DEBOUNCE * 3);
+    assert_eq!(runs.load(Ordering::SeqCst), 2, "one sync for the burst");
+}
+
+#[test]
+fn sync_now_does_not_wait() {
+    let (runs, run) = counting();
+    let scheduler = Scheduler::spawn(
+        Timing {
+            interval: Duration::from_secs(60),
+            debounce: Duration::from_secs(60),
+        },
+        run,
+        |_, _| {},
+    );
+    wait_for("the first sync", || runs.load(Ordering::SeqCst) == 1);
+    scheduler.sync_now();
+    wait_for("the manual sync", || runs.load(Ordering::SeqCst) == 2);
+}
+
+#[test]
+fn the_status_follows_the_outcome() {
+    let outcomes = Arc::new(std::sync::Mutex::new(vec![
+        Err(Error::Offline("no route".into())),
+        Err(Error::Rejected {
+            status: 500,
+            detail: "boom".into(),
+        }),
+        Ok(Summary::default()),
+    ]));
+    let queue = outcomes.clone();
+    let scheduler = Scheduler::spawn(
+        Timing {
+            interval: Duration::from_secs(60),
+            debounce: Duration::from_secs(60),
+        },
+        move || queue.lock().unwrap().remove(0),
+        |_, _| {},
+    );
+    wait_for("offline", || scheduler.status() == Status::Offline);
+    scheduler.sync_now();
+    wait_for(
+        "an error with its reason",
+        || matches!(scheduler.status(), Status::Error(reason) if reason.contains("500")),
+    );
+    scheduler.sync_now();
+    wait_for("synced again", || scheduler.status() == Status::Synced);
+}
+
+#[test]
+fn a_rejected_device_stops_syncing_until_it_is_resumed() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let seen = runs.clone();
+    let scheduler = Scheduler::spawn(
+        timing(),
+        move || {
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(Error::Unauthorized)
+            } else {
+                Ok(Summary::default())
+            }
+        },
+        |_, _| {},
+    );
+    wait_for("signed out", || scheduler.status() == Status::SignedOut);
+    sleep(INTERVAL * 2);
+    scheduler.local_change();
+    sleep(DEBOUNCE * 3);
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "no more attempts");
+
+    scheduler.resume();
+    wait_for("synced after signing in again", || {
+        scheduler.status() == Status::Synced
+    });
+}
+
+#[test]
+fn dropping_the_scheduler_stops_the_thread() {
+    let (runs, run) = counting();
+    let scheduler = Scheduler::spawn(timing(), run, |_, _| {});
+    wait_for("the first sync", || runs.load(Ordering::SeqCst) >= 1);
+    drop(scheduler);
+    let after = runs.load(Ordering::SeqCst);
+    sleep(INTERVAL * 2);
+    assert_eq!(runs.load(Ordering::SeqCst), after);
+}
+
+#[test]
+fn it_reports_each_finished_round_to_the_listener() {
+    let (_, run) = counting();
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    let _scheduler = Scheduler::spawn(timing(), run, move |_, _| {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    wait_for("the listener", || heard.load(Ordering::SeqCst) >= 2);
+}

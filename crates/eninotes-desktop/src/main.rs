@@ -3,14 +3,15 @@
 use std::path::PathBuf;
 
 use eframe::egui::ViewportBuilder;
-use eninotes_desktop::{app::App, strings};
+use eninotes_desktop::{app::App, strings, sync::LiveSync};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default().with_inner_size([1400.0, 800.0]),
         ..Default::default()
     };
-    let Some(mut app) = App::open_at(&data_dir().join("eninotes.db"), show_error) else {
+    let database = data_dir().join("eninotes.db");
+    let Some(mut app) = App::open_at(&database, show_error) else {
         std::process::exit(1);
     };
     eframe::run_native(
@@ -18,7 +19,8 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             app.enable_hotkey(&cc.egui_ctx);
-            Ok(Box::new(app))
+            let sync = LiveSync::start(database, cc.egui_ctx.clone());
+            Ok(Box::new(app.with_sync(Box::new(sync))))
         }),
     )
 }

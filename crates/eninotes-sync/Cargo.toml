@@ -1,0 +1,15 @@
+[package]
+name = "eninotes-sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+eninotes-proto = { version = "0.1.0", path = "../eninotes-proto" }
+eninotes-store = { version = "0.1.0", path = "../eninotes-store" }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "http2", "blocking"] }
+serde = { version = "1.0.229", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = "4.2.0"

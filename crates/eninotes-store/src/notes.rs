@@ -7,7 +7,7 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 use uuid::Uuid;
 
 use super::{Error, Result, Store, parse_id, parse_position};
-use crate::strings;
+use crate::text;
 
 impl Store {
     /// The notes of a notebook that are not in the trash, in board order.
@@ -158,7 +158,7 @@ impl Store {
             )
             .bind(copy.to_string())
             .bind(original.notebook_id.to_string())
-            .bind(strings::copy_title(&original.title))
+            .bind(text::copy_title(&original.title))
             .bind(&original.body)
             .bind(position.to_string())
             .bind(original.pinned)

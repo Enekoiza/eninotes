@@ -1,11 +1,15 @@
 //! The local SQLite database (SRS 4.2). Calls block: they are small local
 //! reads and writes, driven by a private runtime.
 
+mod apply;
 mod error;
 mod notebooks;
 mod notes;
+mod outbox;
 mod search;
 mod settings;
+mod sync_state;
+pub mod text;
 mod trash;
 
 use std::{path::Path, str::FromStr};
@@ -20,11 +24,12 @@ use tokio::runtime::Runtime;
 use uuid::Uuid;
 
 pub use error::{Error, Result};
+pub use outbox::Settled;
 pub use search::{Fragment, SearchHit};
 pub use trash::{Trash, TrashedNote, TrashedNotebook};
 
 /// Where the current time comes from; tests supply their own.
-pub type Clock = Box<dyn Fn() -> Timestamp>;
+pub type Clock = Box<dyn Fn() -> Timestamp + Send>;
 
 pub struct Store {
     runtime: Runtime,
