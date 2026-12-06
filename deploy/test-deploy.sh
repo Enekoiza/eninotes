@@ -61,6 +61,14 @@ restores_the_previous_binary_when_health_fails() {
     check 'grep -qx "reset-failed eninotes-server" "$calls"'
 }
 
+does_not_go_back_to_an_older_binary_when_the_new_one_is_the_installed_one() {
+    printf '#!broken' > "$bin"
+    printf '#!older' > "$bin.previous"
+    deploy '#!broken'
+    check '[ $? -ne 0 ]'
+    check '[ "$(cat "$bin")" = "#!broken" ]'
+}
+
 rejects_an_empty_binary() {
     printf '#!old' > "$bin"
     deploy ''
@@ -71,7 +79,7 @@ rejects_an_empty_binary() {
 }
 
 for test in installs_and_restarts does_nothing_when_the_binary_is_unchanged \
-    restores_the_previous_binary_when_health_fails rejects_an_empty_binary; do
+    restores_the_previous_binary_when_health_fails     does_not_go_back_to_an_older_binary_when_the_new_one_is_the_installed_one     rejects_an_empty_binary; do
     setup
     ok=true
     "$test"

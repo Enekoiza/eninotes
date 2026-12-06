@@ -45,6 +45,8 @@ if [[ -f $bin ]] && cmp --silent "$new" "$bin"; then
         echo "unchanged: nothing to do"
         exit 0
     fi
+    # The saved copy comes from an older deployment: not something to go back to.
+    rm -f "$previous"
 elif [[ -f $bin ]]; then
     cp -p "$bin" "$previous"
 fi
