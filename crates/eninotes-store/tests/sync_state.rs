@@ -121,13 +121,13 @@ fn settle_as_conflict_copy(test: &TestStore, id: uuid::Uuid) {
 }
 
 #[test]
-fn a_conflict_copy_brings_the_original_back_from_the_revision_the_change_came_from() {
+fn a_conflict_copy_rewinds_the_pull_cursor_to_just_before_the_original() {
     let test = TestStore::new();
     let id = conflicted(&test);
     settle_as_conflict_copy(&test, id);
     assert_eq!(
         test.store.sync_value("last_pulled_rev").unwrap().as_deref(),
-        Some("1")
+        Some("6")
     );
     assert_eq!(rev_of_note(&test, id), Some(1));
     assert!(test.store.pending_changes(200).unwrap().is_empty());
@@ -142,6 +142,95 @@ fn a_conflict_copy_never_moves_the_pull_cursor_forward() {
     assert_eq!(
         test.store.sync_value("last_pulled_rev").unwrap().as_deref(),
         Some("0")
+    );
+}
+
+#[test]
+fn a_conflict_copy_never_writes_the_pull_cursor_below_one() {
+    let test = TestStore::new();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    test.settle_all();
+    test.store.set_sync_value("last_pulled_rev", "7").unwrap();
+    test.store
+        .update_note_from(note.id, "mía", "", None)
+        .unwrap();
+    settle_as_conflict_copy(&test, note.id);
+    assert_eq!(
+        test.store.sync_value("last_pulled_rev").unwrap().as_deref(),
+        Some("1")
+    );
+    assert_eq!(rev_of_note(&test, note.id), Some(0));
+    assert!(test.store.pending_changes(200).unwrap().is_empty());
+}
+
+#[test]
+fn a_conflict_copy_rewinds_the_cursor_only_to_just_before_the_row() {
+    let test = TestStore::new();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    test.settle_all();
+    pulled(&test, note.id, test.inbox(), "dos", 2);
+    pulled(&test, note.id, test.inbox(), "remota", 50);
+    test.store.set_sync_value("last_pulled_rev", "60").unwrap();
+    test.store
+        .update_note_from(note.id, "mía", "", Some(2))
+        .unwrap();
+    settle_as_conflict_copy(&test, note.id);
+    assert_eq!(
+        test.store.sync_value("last_pulled_rev").unwrap().as_deref(),
+        Some("49")
+    );
+    assert_eq!(rev_of_note(&test, note.id), Some(2));
+}
+
+#[test]
+fn a_conflict_copy_never_raises_a_cursor_below_the_row() {
+    let test = TestStore::new();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    test.settle_all();
+    pulled(&test, note.id, test.inbox(), "dos", 2);
+    pulled(&test, note.id, test.inbox(), "remota", 50);
+    test.store.set_sync_value("last_pulled_rev", "30").unwrap();
+    test.store
+        .update_note_from(note.id, "mía", "", Some(2))
+        .unwrap();
+    settle_as_conflict_copy(&test, note.id);
+    assert_eq!(
+        test.store.sync_value("last_pulled_rev").unwrap().as_deref(),
+        Some("30")
+    );
+    assert_eq!(rev_of_note(&test, note.id), Some(2));
+}
+
+#[test]
+fn a_conflict_copy_on_a_row_without_a_revision_pulls_again_from_one() {
+    let test = TestStore::new();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    test.store.set_sync_value("last_pulled_rev", "7").unwrap();
+    let sent = test.store.pending_changes(200).unwrap();
+    let mine = sent.iter().find(|c| c.id == note.id.to_string()).unwrap();
+    test.store
+        .settle_pushed(&[Settled {
+            change_id: mine.change_id.clone(),
+            entity: Entity::Note,
+            id: note.id.to_string(),
+            rev: None,
+        }])
+        .unwrap();
+    assert_eq!(
+        test.store.sync_value("last_pulled_rev").unwrap().as_deref(),
+        Some("1")
+    );
+}
+
+#[test]
+fn an_unreadable_cursor_is_rewound_to_just_before_the_row() {
+    let test = TestStore::new();
+    let id = conflicted(&test);
+    test.store.set_sync_value("last_pulled_rev", "x").unwrap();
+    settle_as_conflict_copy(&test, id);
+    assert_eq!(
+        test.store.sync_value("last_pulled_rev").unwrap().as_deref(),
+        Some("6")
     );
 }
 
