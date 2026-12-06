@@ -78,8 +78,7 @@ rejects_an_empty_binary() {
     check 'grep -q "empty" "$work/out"'
 }
 
-for test in installs_and_restarts does_nothing_when_the_binary_is_unchanged \
-    restores_the_previous_binary_when_health_fails     does_not_go_back_to_an_older_binary_when_the_new_one_is_the_installed_one     rejects_an_empty_binary; do
+for test in     installs_and_restarts     does_nothing_when_the_binary_is_unchanged     restores_the_previous_binary_when_health_fails     does_not_go_back_to_an_older_binary_when_the_new_one_is_the_installed_one     rejects_an_empty_binary; do
     setup
     ok=true
     "$test"

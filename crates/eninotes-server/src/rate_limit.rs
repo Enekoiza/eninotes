@@ -22,8 +22,10 @@ use crate::error::ApiError;
 
 const BURST: u32 = 5;
 const SECONDS_PER_ATTEMPT: u64 = 12;
-const GLOBAL_BURST: u32 = 10;
-const GLOBAL_SECONDS_PER_ATTEMPT: u64 = 15;
+// Refills faster than one address can use its own allowance (one every
+// SECONDS_PER_ATTEMPT), so a single address can never drain the shared one.
+const GLOBAL_BURST: u32 = 20;
+const GLOBAL_SECONDS_PER_ATTEMPT: u64 = 4;
 const CLEANUP: Duration = Duration::from_secs(60);
 
 /// Applies the limit to every route already in `router`.

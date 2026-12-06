@@ -154,19 +154,45 @@ async fn sixth_login_in_a_minute_gets_429() {
 async fn all_addresses_together_share_a_limit() {
     let app = TestApp::start().await;
     let wrong = credentials(EMAIL, "wrong", "PC");
-    let attempt = |address: String| {
-        let request = app
-            .client
-            .post(app.url("/v1/auth/login"))
-            .header("x-forwarded-for", address)
-            .json(&wrong);
-        async move { request.send().await.unwrap().status().as_u16() }
-    };
 
-    // Each attempt comes from a different address, so none hits the per-address limit.
-    for n in 0..10 {
-        assert_eq!(attempt(format!("203.0.113.{n}")).await, 401, "attempt {n}");
+    // Thirty attempts at once, each from its own address, so none hits the
+    // per-address limit and none has time to see the shared one refill.
+    let attempts: Vec<_> = (0..30)
+        .map(|n| {
+            let request = app
+                .client
+                .post(app.url("/v1/auth/login"))
+                .header("x-forwarded-for", format!("203.0.113.{n}"))
+                .json(&wrong);
+            tokio::spawn(async move { request.send().await.unwrap().status().as_u16() })
+        })
+        .collect();
+    let mut statuses = Vec::new();
+    for attempt in attempts {
+        statuses.push(attempt.await.unwrap());
     }
 
-    assert_eq!(attempt("203.0.113.100".to_owned()).await, 429);
+    assert_eq!(statuses.iter().filter(|s| **s == 401).count(), 20);
+    assert_eq!(statuses.iter().filter(|s| **s == 429).count(), 10);
+}
+
+#[tokio::test]
+async fn one_address_cannot_use_up_the_shared_limit() {
+    let app = TestApp::start().await;
+    let wrong = credentials(EMAIL, "wrong", "PC");
+
+    // One address pushing as hard as it is allowed to.
+    for _ in 0..8 {
+        app.post("/v1/auth/login", &wrong).await;
+    }
+
+    let elsewhere = app
+        .client
+        .post(app.url("/v1/auth/login"))
+        .header("x-forwarded-for", "203.0.113.50")
+        .json(&credentials(EMAIL, PASSWORD, "Laptop"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(elsewhere.status().as_u16(), 200);
 }
