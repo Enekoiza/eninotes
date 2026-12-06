@@ -1,0 +1,4 @@
+# Run or read on Linux.
+deploy/** text eol=lf
+# sqlx checksums migrations byte by byte.
+*.sql text eol=lf

@@ -1,0 +1,5 @@
+# Add to your Caddyfile with your own domain. Caddy obtains the certificate.
+# The server trusts the client address Caddy forwards, so keep port 8080 closed.
+notes.example.com {
+	reverse_proxy 127.0.0.1:8080
+}

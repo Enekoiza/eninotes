@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash deploy/test-deploy.sh
+      - run: rustup update stable && rustup default stable
+      # A throwaway Vault, so the tests read their connection string as they do locally.
+      - name: Start a development Vault
+        run: |
+          docker run -d --name vault -p 8200:8200 -e VAULT_DEV_ROOT_TOKEN_ID=ci-root hashicorp/vault:latest
+          curl --retry 20 --retry-delay 1 --retry-all-errors -fsS http://127.0.0.1:8200/v1/sys/health
+          curl -fsS -H "X-Vault-Token: ci-root" \
+            -d '{"data":{"database_url":"mysql://root:root@127.0.0.1:3306/mysql"}}' \
+            http://127.0.0.1:8200/v1/secret/data/eninotes/test
+          echo '{"address":"http://127.0.0.1:8200","path":"secret/eninotes/test"}' \
+            > crates/eninotes-server/test-vault.json
+      - run: cargo clippy -p eninotes-core -p eninotes-proto -p eninotes-server --all-targets -- -D warnings
+      - run: cargo test -p eninotes-core -p eninotes-proto -p eninotes-server
+        env:
+          VAULT_TOKEN: ci-root
+
+  desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable && rustup default stable
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p eninotes-desktop --all-targets -- -D warnings
+      - run: cargo test -p eninotes-desktop
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: server
+    runs-on: ubuntu-24.04
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable && rustup default stable
+      - run: cargo build --release --locked -p eninotes-server
+      # See deploy/README.md. The key can only run the deployment script.
+      - name: Send the binary to the server
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' > "$RUNNER_TEMP/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" | tr -d '\r' > "$RUNNER_TEMP/known_hosts"
+          ssh -T -i "$RUNNER_TEMP/key" -p "${DEPLOY_PORT:-22}" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
+            "eninotes-deploy@$DEPLOY_HOST" < target/release/eninotes-server
