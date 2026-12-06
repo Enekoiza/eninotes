@@ -2,7 +2,7 @@
 
 use axum::http::StatusCode;
 use eninotes_core::{
-    merge::{Change, Rule, Stored, Verdict, conflict_title, decide},
+    merge::{Change, Rule, Stored, Verdict, conflict_title, decide, decide_lifecycle},
     position::Position,
 };
 use eninotes_proto::{ChangeResult, Entity, Outcome};
@@ -34,6 +34,35 @@ fn stored(row: &MySqlRow, group: &str) -> Result<(i64, String), ApiError> {
     Ok((
         row.try_get(format!("{group}_rev").as_str())?,
         row.try_get(format!("{group}_device").as_str())?,
+    ))
+}
+
+/// Edit wins over delete: every group of the row counts, not only the lifecycle one.
+fn lifecycle_verdict(
+    row: &MySqlRow,
+    groups: [&str; 4],
+    base_rev: i64,
+    device: &str,
+    deletes: bool,
+) -> Result<Verdict, ApiError> {
+    let written = groups
+        .iter()
+        .map(|group| stored(row, group))
+        .collect::<Result<Vec<_>, _>>()?;
+    let written: Vec<Stored<'_>> = written
+        .iter()
+        .map(|(rev, writer)| Stored {
+            rev: *rev,
+            device: writer,
+        })
+        .collect();
+    Ok(decide_lifecycle(
+        &written,
+        Change {
+            base_rev,
+            device,
+            deletes,
+        },
     ))
 }
 
@@ -113,7 +142,6 @@ async fn edit_note(
         .ok_or_else(|| not_found(index))?;
     let groups = &change.groups;
     let row_rev: i64 = row.try_get("rev")?;
-    let row_device: String = row.try_get("updated_by_device")?;
     let was_deleted = row.try_get::<Option<String>, _>("deleted_at")?.is_some();
     let mut notebook: String = row.try_get("notebook_id")?;
     let mut position: String = row.try_get("position")?;
@@ -156,20 +184,13 @@ async fn edit_note(
         .deleted_at
         .as_ref()
         .map(|deleted_at| {
-            // Edit wins over delete: it is the whole row that must not have moved on.
-            let deletes = deleted_at.is_some();
-            Ok::<_, ApiError>(decide(
-                Rule::EditWins,
-                Stored {
-                    rev: row_rev,
-                    device: &row_device,
-                },
-                Change {
-                    base_rev,
-                    device: &device.id,
-                    deletes,
-                },
-            ))
+            lifecycle_verdict(
+                &row,
+                ["content", "placement", "flags", "lifecycle"],
+                base_rev,
+                &device.id,
+                deleted_at.is_some(),
+            )
         })
         .transpose()?;
 
@@ -356,13 +377,8 @@ async fn edit_notebook(
         .ok_or_else(|| not_found(index))?;
     let groups = &change.groups;
     let row_rev: i64 = row.try_get("rev")?;
-    let row_device: String = row.try_get("updated_by_device")?;
     let verdict = |rule: Rule, group: &str, deletes: bool| -> Result<Verdict, ApiError> {
-        let (rev, writer) = if rule == Rule::EditWins {
-            (row_rev, row_device.clone())
-        } else {
-            stored(&row, group)?
-        };
+        let (rev, writer) = stored(&row, group)?;
         Ok(decide(
             rule,
             Stored {
@@ -394,7 +410,15 @@ async fn edit_notebook(
     let lifecycle = groups
         .deleted_at
         .as_ref()
-        .map(|deleted_at| verdict(Rule::EditWins, "lifecycle", deleted_at.is_some()))
+        .map(|deleted_at| {
+            lifecycle_verdict(
+                &row,
+                ["name", "position", "color", "lifecycle"],
+                base_rev,
+                &device.id,
+                deleted_at.is_some(),
+            )
+        })
         .transpose()?;
 
     let writes =

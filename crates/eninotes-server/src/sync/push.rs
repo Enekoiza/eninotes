@@ -86,7 +86,7 @@ pub(super) async fn push(
              VALUES (?, ?, ?, ?, ?)",
         )
         .bind(&device.id)
-        .bind(&change.change_id)
+        .bind(&change.change_key)
         .bind(label(result.outcome))
         .bind(result.rev)
         .bind(now)
@@ -113,7 +113,7 @@ async fn already_processed(
         "SELECT outcome, rev FROM processed_changes WHERE device_id = ? AND change_id = ?",
     )
     .bind(&device.id)
-    .bind(&change.change_id)
+    .bind(&change.change_key)
     .fetch_optional(&mut *tx)
     .await?;
     stored
@@ -149,10 +149,7 @@ async fn apply(
     .fetch_optional(&mut *tx)
     .await?;
     if taken.is_some() {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            format!("change {index}: a row with this id already exists"),
-        ));
+        return Err(row_exists(index));
     }
     if let Some((notebook, _)) = &change.groups.placement {
         edit::revive_notebook(tx, device, rev, index, notebook).await?;
@@ -167,6 +164,21 @@ async fn apply(
         outcome: Outcome::Applied,
         rev: *rev,
     })
+}
+
+fn row_exists(index: usize) -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        format!("change {index}: a row with this id already exists"),
+    )
+}
+
+/// Another push created the same id between the check and the insert.
+fn duplicate_is_conflict(index: usize) -> impl FnOnce(sqlx::Error) -> ApiError {
+    move |error| match &error {
+        sqlx::Error::Database(db) if db.is_unique_violation() => row_exists(index),
+        _ => error.into(),
+    }
 }
 
 fn purge_at(deleted_at: &Option<String>, now: i64) -> Option<i64> {
@@ -221,7 +233,8 @@ async fn create_notebook(
     .bind(rev)
     .bind(&device.id)
     .execute(&mut *tx)
-    .await?;
+    .await
+    .map_err(duplicate_is_conflict(index))?;
     Ok(())
 }
 
@@ -269,6 +282,7 @@ async fn create_note(
     .bind(rev)
     .bind(&device.id)
     .execute(&mut *tx)
-    .await?;
+    .await
+    .map_err(duplicate_is_conflict(index))?;
     Ok(())
 }

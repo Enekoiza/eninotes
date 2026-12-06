@@ -9,12 +9,12 @@ pub enum Rule {
     Copy,
     /// Placement, flags, names and colours: the last change to arrive wins.
     LastArrival,
-    /// Lifecycle: an edit wins over a delete.
+    /// Lifecycle: an edit wins over a delete. Settled by [`decide_lifecycle`].
     EditWins,
 }
 
 /// The revision stored for the group, and the device that wrote it.
-/// For [`Rule::EditWins`] it is the revision of the whole row.
+/// For lifecycle, see [`decide_lifecycle`], which takes every group of the row.
 #[derive(Clone, Copy, Debug)]
 pub struct Stored<'a> {
     pub rev: i64,
@@ -54,6 +54,20 @@ pub fn decide(rule: Rule, stored: Stored<'_>, change: Change<'_>) -> Verdict {
         Rule::LastArrival => Verdict::Overwrite,
         Rule::EditWins if change.deletes => Verdict::Skip,
         Rule::EditWins => Verdict::Apply,
+    }
+}
+
+/// Lifecycle: an edit wins over a delete. A delete loses when any group of the
+/// row was written by another device after `base_rev`; the device's own later
+/// writes do not count. A restore always applies.
+pub fn decide_lifecycle(groups: &[Stored<'_>], change: Change<'_>) -> Verdict {
+    let unseen = groups
+        .iter()
+        .any(|group| group.rev > change.base_rev && group.device != change.device);
+    if unseen && change.deletes {
+        Verdict::Skip
+    } else {
+        Verdict::Apply
     }
 }
 
@@ -139,6 +153,50 @@ mod tests {
         // Restoring is never the losing side.
         assert_eq!(
             decide(Rule::EditWins, stored(7, OTHER), change(5, ME, false)),
+            Verdict::Apply
+        );
+    }
+
+    #[test]
+    fn a_delete_loses_to_an_unseen_edit_even_after_its_own_later_writes() {
+        let groups = [
+            stored(7, OTHER),
+            stored(8, ME),
+            stored(2, ME),
+            stored(2, ME),
+        ];
+        assert_eq!(
+            decide_lifecycle(&groups, change(5, ME, true)),
+            Verdict::Skip
+        );
+    }
+
+    #[test]
+    fn a_delete_applies_when_only_this_device_moved_the_row_on() {
+        let groups = [
+            stored(7, ME),
+            stored(2, OTHER),
+            stored(2, OTHER),
+            stored(2, OTHER),
+        ];
+        assert_eq!(
+            decide_lifecycle(&groups, change(5, ME, true)),
+            Verdict::Apply
+        );
+    }
+
+    #[test]
+    fn a_delete_based_on_the_current_revision_applies() {
+        assert_eq!(
+            decide_lifecycle(&[stored(5, OTHER)], change(5, ME, true)),
+            Verdict::Apply
+        );
+    }
+
+    #[test]
+    fn restoring_always_applies() {
+        assert_eq!(
+            decide_lifecycle(&[stored(7, OTHER)], change(5, ME, false)),
             Verdict::Apply
         );
     }

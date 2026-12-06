@@ -12,6 +12,8 @@ use uuid::Uuid;
 use crate::error::ApiError;
 
 const MAX_TIMESTAMP_CHARS: usize = 40;
+/// The width of the `position` columns.
+const MAX_POSITION_BYTES: usize = 1024;
 const COLOR_LEN: usize = 7;
 
 /// The values a change carries, one slot per field group.
@@ -32,6 +34,8 @@ pub(super) struct Groups {
 pub(super) struct Parsed {
     /// As the client sent it, so the response can echo it.
     pub change_id: String,
+    /// The canonical form, as stored and looked up.
+    pub change_key: String,
     pub entity: Entity,
     pub id: String,
     pub base_rev: Option<i64>,
@@ -58,10 +62,68 @@ fn timestamp(index: usize, field: &str, text: &str) -> Result<String, ApiError> 
             format!("`{field}` must have 1 to {MAX_TIMESTAMP_CHARS} characters"),
         ));
     }
+    if !is_rfc3339(text) {
+        return Err(bad(
+            index,
+            format!("`{field}` must be an RFC 3339 time such as 2026-12-06T10:00:00Z"),
+        ));
+    }
     Ok(text.to_owned())
 }
 
+/// `YYYY-MM-DDTHH:MM:SS[.F{1,9}](Z|+HH:MM|-HH:MM)`, ASCII only.
+fn is_rfc3339(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let digits = |from: usize, len: usize| -> Option<u32> {
+        let part = bytes.get(from..from + len)?;
+        part.iter().all(u8::is_ascii_digit).then(|| {
+            part.iter()
+                .fold(0, |sum, digit| sum * 10 + u32::from(digit - b'0'))
+        })
+    };
+    let literal = |at: usize, expected: u8| bytes.get(at) == Some(&expected);
+    let in_range = |value: Option<u32>, low: u32, high: u32| {
+        value.is_some_and(|value| (low..=high).contains(&value))
+    };
+    if !(in_range(digits(0, 4), 0, 9999)
+        && literal(4, b'-')
+        && in_range(digits(5, 2), 1, 12)
+        && literal(7, b'-')
+        && in_range(digits(8, 2), 1, 31)
+        && literal(10, b'T')
+        && in_range(digits(11, 2), 0, 23)
+        && literal(13, b':')
+        && in_range(digits(14, 2), 0, 59)
+        && literal(16, b':')
+        && in_range(digits(17, 2), 0, 60))
+    {
+        return false;
+    }
+    let mut at = 19;
+    if literal(at, b'.') {
+        let fraction = bytes[at + 1..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        if !(1..=9).contains(&fraction) {
+            return false;
+        }
+        at += 1 + fraction;
+    }
+    if literal(at, b'Z') {
+        return at + 1 == bytes.len();
+    }
+    (literal(at, b'+') || literal(at, b'-'))
+        && in_range(digits(at + 1, 2), 0, 23)
+        && literal(at + 3, b':')
+        && in_range(digits(at + 4, 2), 0, 59)
+        && at + 6 == bytes.len()
+}
+
 fn position(index: usize, text: &str) -> Result<String, ApiError> {
+    if text.len() > MAX_POSITION_BYTES {
+        return Err(bad(index, "`position` is longer than 1024 characters"));
+    }
     Position::parse(text)
         .map(|position| position.to_string())
         .map_err(|_| bad(index, "`position` is not a valid position key"))
@@ -82,7 +144,7 @@ fn color(index: usize, color: Option<String>) -> Result<Option<String>, ApiError
 
 pub(super) fn parse(index: usize, change: Change) -> Result<Parsed, ApiError> {
     let id = uuid(index, "id", &change.id)?;
-    uuid(index, "change_id", &change.change_id)?;
+    let change_key = uuid(index, "change_id", &change.change_id)?;
     if change.base_rev.is_some_and(|rev| rev < 0) {
         return Err(bad(index, "`base_rev` cannot be negative"));
     }
@@ -156,6 +218,7 @@ pub(super) fn parse(index: usize, change: Change) -> Result<Parsed, ApiError> {
 
     let parsed = Parsed {
         change_id: change.change_id,
+        change_key,
         entity: change.entity,
         id,
         base_rev: change.base_rev,

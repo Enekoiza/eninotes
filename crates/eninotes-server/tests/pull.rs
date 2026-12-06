@@ -174,3 +174,70 @@ async fn pull_needs_a_device_that_is_not_revoked() {
         200
     );
 }
+
+#[tokio::test]
+async fn pages_are_cut_by_size_as_well_as_by_count() {
+    const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
+    let app = TestApp::start().await;
+    let token = app.login("PC").await.access_token;
+    let notebook = new_id();
+    let first = app
+        .push(&token, &[notebook_change(&notebook, "Inbox", "80")])
+        .await;
+    assert_eq!(first.status().as_u16(), 200);
+    let body = "a".repeat(1_000_000);
+    for batch in 0..3 {
+        let changes: Vec<Value> = (0..3)
+            .map(|n| {
+                let position = format!("{}80", "80".repeat(batch * 3 + n + 1));
+                note_change(&new_id(), &notebook, "Big", &body, &position)
+            })
+            .collect();
+        let pushed = app.push(&token, &changes).await;
+        assert_eq!(pushed.status().as_u16(), 200);
+    }
+    let second = app
+        .push(&token, &[notebook_change(&new_id(), "Second", "8080")])
+        .await;
+    assert_eq!(second.status().as_u16(), 200);
+
+    let mut seen = Vec::new();
+    let mut pages = Vec::new();
+    let mut since = 0;
+    loop {
+        let page = pulled(&app, &token, &format!("since={since}")).await;
+        let next_since = page["next_since"].as_i64().unwrap();
+        let rows = ids(&page).len();
+        assert!(rows > 0, "an empty page");
+        for list in ["notebooks", "notes"] {
+            for rev in revs(&page, list) {
+                assert!(
+                    rev > since && rev <= next_since,
+                    "{rev} not in {since}..{next_since}"
+                );
+            }
+        }
+        let bytes: usize = page["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|note| note["body"].as_str().unwrap().len())
+            .sum();
+        assert!(bytes <= MAX_PAGE_BYTES, "{bytes} bytes in one page");
+        seen.extend(ids(&page));
+        let has_more = page["has_more"].as_bool().unwrap();
+        pages.push(has_more);
+        since = next_since;
+        if !has_more {
+            break;
+        }
+    }
+
+    assert!(pages.len() > 1);
+    assert!(pages[0]);
+    assert_eq!(seen.len(), 11);
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 11);
+    assert_eq!(since, 11);
+}

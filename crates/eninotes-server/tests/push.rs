@@ -455,3 +455,320 @@ async fn notebooks_take_edits_by_group() {
         )
     );
 }
+
+async fn pinned(p: &Pair) -> bool {
+    sqlx::query_scalar("SELECT pinned FROM notes WHERE id = ?")
+        .bind(&p.note)
+        .fetch_one(&p.app.db.pool)
+        .await
+        .unwrap()
+}
+
+async fn results_of(response: reqwest::Response) -> Vec<Value> {
+    assert_eq!(response.status().as_u16(), 200);
+    let body: Value = response.json().await.unwrap();
+    body["results"].as_array().unwrap().clone()
+}
+
+fn delete_group() -> Value {
+    json!([{ "group": "lifecycle", "deleted_at": "2026-12-06T11:00:00Z" }])
+}
+
+#[tokio::test]
+async fn a_delete_loses_to_an_unseen_edit_after_a_flag_change_in_the_same_push() {
+    let p = pair().await;
+    let edited = p.edit(&p.b, 2, content("From laptop", "B")).await;
+    assert_eq!(edited["outcome"], "applied");
+
+    let response = p
+        .app
+        .push(
+            &p.a,
+            &[
+                edit_change(
+                    "note",
+                    &p.note,
+                    2,
+                    json!([{ "group": "flags", "pinned": true }]),
+                ),
+                edit_change("note", &p.note, 2, delete_group()),
+            ],
+        )
+        .await;
+
+    let results = results_of(response).await;
+    assert_eq!(results[0]["outcome"], "applied");
+    assert_eq!(results[1]["outcome"], "merged");
+    let row = p.note_row(&p.note).await;
+    assert_eq!(row.3, None);
+    assert_eq!(row.0, "From laptop");
+    assert!(pinned(&p).await);
+}
+
+#[tokio::test]
+async fn a_delete_loses_to_an_unseen_edit_across_pushes() {
+    let p = pair().await;
+    p.edit(&p.b, 2, content("From laptop", "B")).await;
+
+    let flags = p
+        .edit(&p.a, 2, json!([{ "group": "flags", "pinned": true }]))
+        .await;
+    let delete = p.edit(&p.a, 2, delete_group()).await;
+
+    assert_eq!(flags["outcome"], "applied");
+    assert_eq!(delete["outcome"], "merged");
+    assert_eq!(p.note_row(&p.note).await.3, None);
+}
+
+#[tokio::test]
+async fn a_notebook_delete_loses_to_an_unseen_rename_after_a_colour_change() {
+    let app = TestApp::start().await;
+    let a = app.login("PC").await.access_token;
+    let b = app.login("Laptop").await.access_token;
+    let notebook = new_id();
+    app.push(&a, &[notebook_change(&notebook, "Inbox", "80")])
+        .await;
+    let renamed = app
+        .push(
+            &b,
+            &[edit_change(
+                "notebook",
+                &notebook,
+                1,
+                json!([{ "group": "name", "name": "Renamed" }]),
+            )],
+        )
+        .await;
+    assert_eq!(renamed.status().as_u16(), 200);
+
+    let response = app
+        .push(
+            &a,
+            &[
+                edit_change(
+                    "notebook",
+                    &notebook,
+                    1,
+                    json!([{ "group": "color", "color": "#AABBCC" }]),
+                ),
+                edit_change("notebook", &notebook, 1, delete_group()),
+            ],
+        )
+        .await;
+
+    let results = results_of(response).await;
+    assert_eq!(results[1]["outcome"], "merged");
+    let row: (Option<String>, String) =
+        sqlx::query_as("SELECT deleted_at, name FROM notebooks WHERE id = ?")
+            .bind(&notebook)
+            .fetch_one(&app.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(row, (None, "Renamed".to_owned()));
+}
+
+#[tokio::test]
+async fn a_device_may_delete_a_note_it_just_edited_in_the_same_push() {
+    let p = pair().await;
+
+    let response = p
+        .app
+        .push(
+            &p.a,
+            &[
+                edit_change("note", &p.note, 2, content("X", "")),
+                edit_change("note", &p.note, 2, delete_group()),
+            ],
+        )
+        .await;
+
+    let results = results_of(response).await;
+    assert_eq!(results[0]["outcome"], "applied");
+    assert_eq!(results[1]["outcome"], "applied");
+    assert_eq!(
+        p.note_row(&p.note).await.3.as_deref(),
+        Some("2026-12-06T11:00:00Z")
+    );
+}
+
+#[tokio::test]
+async fn malformed_timestamps_are_a_400() {
+    let app = TestApp::start().await;
+    let token = app.login("PC").await.access_token;
+    let bad = [
+        "2026-12-06T10:00:00Zé",
+        "yesterday",
+        "2026-13-06T10:00:00Z",
+        "2026-12-06 10:00:00Z",
+        "2026-12-06T10:00:00",
+        "2026-12-06T10:00:00.Z",
+    ];
+    for field in ["updated_at", "created_at"] {
+        for value in bad {
+            let mut change = notebook_change(&new_id(), "Inbox", "80");
+            change[field] = json!(value);
+
+            assert_problem(app.push(&token, &[change]).await, 400).await;
+
+            assert_eq!(count(&app, "notebooks").await, 0, "{field} {value}");
+            assert_eq!(counter(&app).await, 0, "{field} {value}");
+        }
+    }
+
+    let notebook = new_id();
+    app.push(&token, &[notebook_change(&notebook, "Inbox", "80")])
+        .await;
+    let groups = json!([{ "group": "lifecycle", "deleted_at": "ayer é" }]);
+    let response = app
+        .push(&token, &[edit_change("notebook", &notebook, 1, groups)])
+        .await;
+
+    assert_problem(response, 400).await;
+    let deleted_at: Option<String> =
+        sqlx::query_scalar("SELECT deleted_at FROM notebooks WHERE id = ?")
+            .bind(&notebook)
+            .fetch_one(&app.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(deleted_at, None);
+    assert_eq!(counter(&app).await, 1);
+}
+
+#[tokio::test]
+async fn rfc3339_timestamps_with_fractions_and_offsets_are_accepted() {
+    let app = TestApp::start().await;
+    let token = app.login("PC").await.access_token;
+    for value in [
+        "2026-12-06T10:00:00.123Z",
+        "2026-12-06T10:00:00.123456789Z",
+        "2026-12-06T10:00:00+01:00",
+    ] {
+        let mut change = notebook_change(&new_id(), "Inbox", "80");
+        change["updated_at"] = json!(value);
+
+        let response = app.push(&token, &[change]).await;
+
+        assert_eq!(response.status().as_u16(), 200, "{value}");
+    }
+}
+
+#[tokio::test]
+async fn an_overlong_position_is_a_400() {
+    let app = TestApp::start().await;
+    let token = app.login("PC").await.access_token;
+    let notebook = new_id();
+    let first = notebook_change(&notebook, "Inbox", "80");
+    let long = note_change(&new_id(), &notebook, "Long", "", &"80".repeat(513));
+
+    let response = app.push(&token, &[first.clone(), long]).await;
+
+    assert_problem(response, 400).await;
+    assert_eq!(count(&app, "notebooks").await, 0);
+    assert_eq!(count(&app, "notes").await, 0);
+    assert_eq!(counter(&app).await, 0);
+
+    let fits = note_change(&new_id(), &notebook, "Fits", "", &"80".repeat(512));
+    let response = app.push(&token, &[first, fits]).await;
+
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(count(&app, "notes").await, 1);
+}
+
+#[tokio::test]
+async fn change_ids_are_stored_in_canonical_form() {
+    let app = TestApp::start().await;
+    let token = app.login("PC").await.access_token;
+    let (braced, urn) = (new_id(), new_id());
+    let forms = [
+        format!("{{{}}}", braced.to_uppercase()),
+        format!("urn:uuid:{urn}"),
+    ];
+    let mut expected_counter = 0;
+    for form in forms {
+        let id = form
+            .trim_start_matches("urn:uuid:")
+            .trim_matches(|c| c == '{' || c == '}')
+            .to_lowercase();
+        let mut change = notebook_change(&new_id(), "Inbox", "80");
+        change["change_id"] = json!(form);
+
+        let response = app.push(&token, std::slice::from_ref(&change)).await;
+
+        assert_eq!(response.status().as_u16(), 200, "{form}");
+        let first: Value = response.json().await.unwrap();
+        assert_eq!(first["results"][0]["change_id"], json!(form));
+        let stored: Vec<String> = sqlx::query_scalar("SELECT change_id FROM processed_changes")
+            .fetch_all(&app.db.pool)
+            .await
+            .unwrap();
+        assert!(stored.contains(&id), "{form}: {stored:?}");
+        expected_counter += 1;
+
+        let retry = app.push(&token, &[change]).await;
+
+        assert_eq!(retry.status().as_u16(), 200, "{form}");
+        let retry: Value = retry.json().await.unwrap();
+        assert_eq!(retry, first);
+        assert_eq!(counter(&app).await, expected_counter);
+    }
+}
+
+#[tokio::test]
+async fn creating_a_row_whose_id_exists_is_a_409() {
+    let app = TestApp::start().await;
+    let token = app.login("PC").await.access_token;
+    let notebook = new_id();
+    let first = app
+        .push(&token, &[notebook_change(&notebook, "Inbox", "80")])
+        .await;
+    assert_eq!(first.status().as_u16(), 200);
+
+    let again = app
+        .push(&token, &[notebook_change(&notebook, "Again", "80")])
+        .await;
+
+    assert_problem(again, 409).await;
+    assert_eq!(counter(&app).await, 1);
+    assert_eq!(count(&app, "notebooks").await, 1);
+}
+
+#[tokio::test]
+async fn a_create_racing_another_for_the_same_id_is_a_409() {
+    let app = TestApp::start().await;
+    let login = app.login("PC").await;
+    let user: String = sqlx::query_scalar("SELECT id FROM users")
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+    let device = &login.device_id;
+    let notebook = new_id();
+    let mut tx = app.db.pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO notebooks (id, user_id, name, position, created_at, updated_at, rev,
+             updated_by_device, name_rev, name_device, position_rev, position_device,
+             color_rev, color_device, lifecycle_rev, lifecycle_device)
+         VALUES (?, ?, 'Racer', '80', '2026-12-06T10:00:00Z', '2026-12-06T10:00:00Z', 1, ?,
+             1, ?, 1, ?, 1, ?, 1, ?)",
+    )
+    .bind(&notebook)
+    .bind(&user)
+    .bind(device)
+    .bind(device)
+    .bind(device)
+    .bind(device)
+    .bind(device)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+
+    // The row is committed only after the push has passed its existence check.
+    let changes = [notebook_change(&notebook, "Inbox", "80")];
+    let (response, ()) = tokio::join!(app.push(&login.access_token, &changes), async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        tx.commit().await.unwrap();
+    });
+
+    assert_problem(response, 409).await;
+    assert_eq!(counter(&app).await, 0);
+    assert_eq!(count(&app, "notebooks").await, 1);
+}

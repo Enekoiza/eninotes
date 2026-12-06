@@ -17,6 +17,8 @@ use crate::{
 
 const DEFAULT_LIMIT: i64 = 500;
 const MAX_LIMIT: i64 = 500;
+/// Note text a page carries before it is cut; one row always goes, whatever its size.
+const MAX_PAGE_BYTES: i64 = 8 * 1024 * 1024;
 
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -93,45 +95,65 @@ pub(super) async fn pull(
     .into_iter()
     .map(|row| (row.rev, row.into()))
     .collect();
-    let notes: Vec<(i64, NoteRow)> = sqlx::query_as::<_, NoteQuery>(
-        "SELECT id, notebook_id, title, body, position, pinned, created_at, updated_at,
-             deleted_at, rev
+    let sizes: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT rev, CAST(OCTET_LENGTH(title) + OCTET_LENGTH(body) AS SIGNED) AS bytes
          FROM notes WHERE user_id = ? AND rev > ? ORDER BY rev LIMIT ?",
     )
     .bind(&device.user)
     .bind(params.since)
     .bind(limit + 1)
     .fetch_all(&mut *tx)
-    .await?
-    .into_iter()
-    .map(|row| (row.rev, row.into()))
-    .collect();
-    tx.commit().await?;
+    .await?;
 
-    // Both lists are cut at the same revision, the `limit`-th of the two together.
-    let mut every: Vec<i64> = notebooks
+    // Both lists are cut at the same revision, chosen by count and by note bytes.
+    // Notebooks count as no bytes.
+    let mut every: Vec<(i64, i64)> = notebooks
         .iter()
-        .map(|(rev, _)| *rev)
-        .chain(notes.iter().map(|(rev, _)| *rev))
+        .map(|(rev, _)| (*rev, 0))
+        .chain(sizes.iter().copied())
         .collect();
     every.sort_unstable();
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    let has_more = every.len() > limit;
-    let next_since = match every.len() {
+    let (mut taken, mut total) = (0, 0);
+    for (_, bytes) in &every {
+        if taken == limit || (taken > 0 && total + bytes > MAX_PAGE_BYTES) {
+            break;
+        }
+        total += bytes;
+        taken += 1;
+    }
+    let has_more = every.len() > taken;
+    let next_since = match taken {
         0 => params.since,
-        len => every[len.min(limit) - 1],
+        taken => every[taken - 1].0,
     };
+
+    let notes: Vec<NoteRow> = if sizes.iter().any(|(rev, _)| *rev <= next_since) {
+        sqlx::query_as::<_, NoteQuery>(
+            "SELECT id, notebook_id, title, body, position, pinned, created_at, updated_at,
+                 deleted_at, rev
+             FROM notes WHERE user_id = ? AND rev > ? AND rev <= ? ORDER BY rev",
+        )
+        .bind(&device.user)
+        .bind(params.since)
+        .bind(next_since)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(Into::into)
+        .collect()
+    } else {
+        Vec::new()
+    };
+    tx.commit().await?;
+
     Ok(Json(PullResponse {
         notebooks: notebooks
             .into_iter()
             .filter(|(rev, _)| *rev <= next_since)
             .map(|(_, row)| row)
             .collect(),
-        notes: notes
-            .into_iter()
-            .filter(|(rev, _)| *rev <= next_since)
-            .map(|(_, row)| row)
-            .collect(),
+        notes,
         next_since,
         has_more,
     }))
