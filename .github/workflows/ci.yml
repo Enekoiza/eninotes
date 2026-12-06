@@ -13,6 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     services:
       mysql:
+        # Mirrors the production server, which still runs MySQL 8.0.
         image: mysql:8.0
         env:
           MYSQL_ROOT_PASSWORD: root
@@ -32,7 +33,7 @@ jobs:
       # A throwaway Vault, so the tests read their connection string as they do locally.
       - name: Start a development Vault
         run: |
-          docker run -d --name vault -p 8200:8200 -e VAULT_DEV_ROOT_TOKEN_ID=ci-root hashicorp/vault:2.1.0
+          docker run -d --name vault -p 8200:8200 -e VAULT_DEV_ROOT_TOKEN_ID=ci-root hashicorp/vault:2.1.2
           curl --retry 20 --retry-delay 1 --retry-all-errors -fsS http://127.0.0.1:8200/v1/sys/health
           curl -fsS -H "X-Vault-Token: ci-root" \
             -d '{"data":{"database_url":"mysql://root:root@127.0.0.1:3306/mysql"}}' \
