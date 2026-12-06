@@ -130,3 +130,71 @@ async fn starts_when_the_database_has_a_newer_migration() {
 
     db::migrate(&test.pool).await.unwrap();
 }
+
+#[tokio::test]
+async fn an_account_with_notes_is_deleted_notes_first() {
+    let test = migrated().await;
+    bootstrap::ensure_account(&test.pool, Some(&account("account password")))
+        .await
+        .unwrap();
+    let user: String = sqlx::query_scalar("SELECT id FROM users")
+        .fetch_one(&test.pool)
+        .await
+        .unwrap();
+    let device = "00000000-0000-7000-8000-000000000001";
+    sqlx::query(
+        "INSERT INTO notebooks (id, user_id, name, position, created_at, updated_at, rev,
+             updated_by_device, name_rev, name_device, position_rev, position_device,
+             color_rev, color_device, lifecycle_rev, lifecycle_device)
+         VALUES ('nb', ?, 'Inbox', 'a0', 't', 't', 1, ?, 1, ?, 1, ?, 1, ?, 1, ?)",
+    )
+    .bind(&user)
+    .bind(device)
+    .bind(device)
+    .bind(device)
+    .bind(device)
+    .bind(device)
+    .execute(&test.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO notes (id, user_id, notebook_id, title, body, position, created_at,
+             updated_at, rev, updated_by_device, content_rev, content_device, placement_rev,
+             placement_device, flags_rev, flags_device, lifecycle_rev, lifecycle_device)
+         VALUES ('note', ?, 'nb', 'Title', 'Body', 'a0', 't', 't', 2, ?, 2, ?, 2, ?, 2, ?, 2, ?)",
+    )
+    .bind(&user)
+    .bind(device)
+    .bind(device)
+    .bind(device)
+    .bind(device)
+    .bind(device)
+    .execute(&test.pool)
+    .await
+    .unwrap();
+
+    // Notes never go as a side effect of removing a notebook, so the database
+    // refuses to drop the account while notes remain.
+    sqlx::query("DELETE FROM users")
+        .execute(&test.pool)
+        .await
+        .expect_err("notes protect their notebooks");
+    sqlx::query("DELETE FROM notes WHERE user_id = ?")
+        .bind(&user)
+        .execute(&test.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&test.pool)
+        .await
+        .expect("the account can be deleted once its notes are gone");
+
+    for table in ["notebooks", "notes", "rev_counter"] {
+        let left: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(&test.pool)
+                .await
+                .unwrap();
+        assert_eq!(left, 0, "{table}");
+    }
+}

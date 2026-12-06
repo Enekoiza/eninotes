@@ -85,6 +85,7 @@ CREATE TABLE notes (
     INDEX notes_pull (user_id, rev),
     FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
     -- No cascade: removing a notebook must never silently take note text with it.
+    -- Deleting an account therefore needs its notes deleted first.
     FOREIGN KEY (notebook_id) REFERENCES notebooks (id)
 ) DEFAULT CHARSET = utf8mb4;
 
