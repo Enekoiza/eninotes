@@ -25,11 +25,20 @@ async fn main() -> ExitCode {
     }
 }
 
+/// systemd stops the service with SIGINT (`KillSignal` in the unit file).
+async fn stop_signal() {
+    if tokio::signal::ctrl_c().await.is_err() {
+        // Without a handler there is no way to be asked to stop: keep serving.
+        std::future::pending::<()>().await;
+    }
+}
+
 async fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let token = std::env::var("VAULT_TOKEN").map_err(|_| "VAULT_TOKEN is not set")?;
     let app = startup::prepare(&options, token).await?;
     let listener = TcpListener::bind(options.listen).await?;
     tracing::info!(address = %options.listen, "listening");
-    eninotes_server::serve(listener, app).await?;
+    eninotes_server::serve_until(listener, app, stop_signal()).await?;
+    tracing::info!("the server stopped");
     Ok(())
 }

@@ -30,6 +30,30 @@ pub struct TestApp {
 
 impl TestApp {
     pub async fn start() -> Self {
+        let (app, router, listener) = Self::prepare().await;
+        tokio::spawn(async move { eninotes_server::serve(listener, router).await });
+        app
+    }
+
+    /// Like `start`, but the server stops, after finishing the requests it is
+    /// handling, when the returned sender is used.
+    pub async fn start_stoppable() -> (
+        Self,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<std::io::Result<()>>,
+    ) {
+        let (app, router, listener) = Self::prepare().await;
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            eninotes_server::serve_until(listener, router, async {
+                stopped.await.ok();
+            })
+            .await
+        });
+        (app, stop, server)
+    }
+
+    async fn prepare() -> (Self, axum::Router, tokio::net::TcpListener) {
         let test_db = TestDb::empty().await;
         db::migrate(&test_db.pool).await.expect("migrate");
         let account = AccountSecret {
@@ -39,17 +63,17 @@ impl TestApp {
         bootstrap::ensure_account(&test_db.pool, Some(&account))
             .await
             .expect("create the account");
-        let app = eninotes_server::app(AppState::new(test_db.pool.clone(), JWT_SECRET));
+        let router = eninotes_server::app(AppState::new(test_db.pool.clone(), JWT_SECRET));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind a port");
         let address = format!("http://{}", listener.local_addr().expect("address"));
-        tokio::spawn(async move { eninotes_server::serve(listener, app).await });
-        Self {
+        let app = Self {
             db: test_db,
             client: reqwest::Client::new(),
             address,
-        }
+        };
+        (app, router, listener)
     }
 
     pub fn url(&self, path: &str) -> String {

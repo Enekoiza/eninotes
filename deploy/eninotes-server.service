@@ -11,6 +11,9 @@ EnvironmentFile=/etc/eninotes/token
 ExecStart=/usr/local/bin/eninotes-server --vault-addr https://vault.example.com --vault-path secret/eninotes/server
 Restart=on-failure
 RestartSec=5
+# SIGINT makes the server finish the requests it is handling before it stops.
+KillSignal=SIGINT
+TimeoutStopSec=30
 
 NoNewPrivileges=yes
 ProtectSystem=strict

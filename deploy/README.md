@@ -112,6 +112,7 @@ with access to the server's secrets.
 - Logs: `sudo journalctl -u eninotes-server -n 100`.
 - Once the account exists, you can remove `account_password` from Vault.
 - The unit file and `eninotes-deploy` are not deployed automatically: copy them
-  again when they change.
+  again when they change (`systemctl daemon-reload` after the unit file). Until
+  the unit file has `KillSignal=SIGINT`, a restart cuts the requests in progress.
 - Database migrations are not undone by a rollback, so each one must work with
   the previous release.
