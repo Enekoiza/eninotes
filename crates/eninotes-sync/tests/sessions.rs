@@ -37,6 +37,15 @@ fn a_new_session_saves_normally() {
     assert_eq!(store.load().unwrap(), None);
 }
 
+#[test]
+fn a_session_begins_after_another_only_if_that_one_is_still_current() {
+    let sessions = Sessions::default();
+    let session = sessions.begin();
+    assert_eq!(sessions.begin_after(session), Some(session + 1));
+    sessions.end(|| {});
+    assert_eq!(sessions.begin_after(session + 1), None);
+}
+
 struct SharedCredentials(std::sync::Arc<MemoryCredentials>);
 
 impl CredentialStore for SharedCredentials {

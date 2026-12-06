@@ -2,12 +2,18 @@
 
 mod common;
 
-use std::cell::Cell;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
 use common::{EMAIL, PASSWORD, TestApp};
-use eninotes_proto::{LoginRequest, PullResponse, PushRequest, PushResponse, TokenResponse};
+use eninotes_proto::{Group, LoginRequest, PullResponse, PushRequest, PushResponse, TokenResponse};
 use eninotes_store::Store;
-use eninotes_sync::{Api, CredentialStore, Engine, Error, HttpApi, MemoryCredentials, Result};
+use eninotes_sync::{
+    Api, CredentialStore, Engine, Error, Handover, HttpApi, MemoryCredentials, Result, Sessions,
+};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
@@ -288,6 +294,83 @@ fn an_edit_after_a_lost_create_answer_still_reaches_the_server() {
     assert_eq!(second.titles(), ["dos"]);
 }
 
+type Hook = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
+
+/// Sends the push for real, then runs a hook before the answer is handed back,
+/// as an edit made while the request was on the way.
+struct RunsDuringPush {
+    inner: HttpApi,
+    during: Hook,
+    sent: Rc<RefCell<Vec<PushRequest>>>,
+}
+
+impl Api for RunsDuringPush {
+    fn login(&self, request: &LoginRequest) -> Result<TokenResponse> {
+        self.inner.login(request)
+    }
+    fn refresh(&self, refresh_token: &str) -> Result<TokenResponse> {
+        self.inner.refresh(refresh_token)
+    }
+    fn push(&self, access_token: &str, request: &PushRequest) -> Result<PushResponse> {
+        self.sent.borrow_mut().push(request.clone());
+        let answer = self.inner.push(access_token, request)?;
+        let hook = self.during.borrow_mut().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        Ok(answer)
+    }
+    fn pull(&self, token: &str, since: i64, limit: u32, resync: bool) -> Result<PullResponse> {
+        self.inner.pull(token, since, limit, resync)
+    }
+}
+
+#[test]
+fn a_pin_made_while_an_edited_text_was_on_the_way_sends_only_the_pin() {
+    let (_runtime, app) = start();
+    let during: Hook = Rc::new(RefCell::new(None));
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let mut first = Pc::with_api(
+        RunsDuringPush {
+            inner: HttpApi::new(&app.url("")),
+            during: during.clone(),
+            sent: sent.clone(),
+        },
+        "uno",
+    );
+    let inbox = first.store.notebooks().unwrap()[0].id;
+    let note = first.store.create_note(inbox).unwrap();
+    first.sync().unwrap();
+    first.store.update_note(note.id, "uno", "").unwrap();
+
+    let path = first._dir.path().join("eninotes.db");
+    let id = note.id;
+    *during.borrow_mut() = Some(Box::new(move || {
+        let other = Store::open(&path).unwrap();
+        other.set_pinned(id, true).unwrap();
+    }));
+    first.sync().unwrap();
+
+    let sent = sent.borrow();
+    let id = note.id.to_string();
+    let groups_of = |request: &PushRequest| {
+        request
+            .changes
+            .iter()
+            .find(|change| change.id == id)
+            .map(|change| change.groups.clone())
+    };
+    let texts: Vec<_> = sent.iter().filter_map(groups_of).collect();
+    let last = texts.last().unwrap();
+    assert_eq!(*last, [Group::Flags { pinned: true }]);
+    let before = &texts[texts.len() - 2];
+    assert!(before.contains(&Group::Content {
+        title: "uno".into(),
+        body: String::new()
+    }));
+    assert!(first.store.pending_changes(200).unwrap().is_empty());
+}
+
 /// Answers pulls from a script and records how it was asked; nothing else.
 struct ScriptedPulls<'a> {
     answers: std::cell::RefCell<Vec<Result<PullResponse>>>,
@@ -339,6 +422,7 @@ fn an_interrupted_resync_starts_again_from_the_beginning() {
             entity: c.entity,
             id: c.id.clone(),
             rev: Some(1),
+            content: None,
         })
         .collect();
     store.settle_pushed(&settled).unwrap();
@@ -363,4 +447,330 @@ fn an_interrupted_resync_starts_again_from_the_beginning() {
         *asked.borrow(),
         [(5, false), (0, true), (10, true), (0, true)]
     );
+}
+
+/// Refuses every push that holds the change `bad`, with `status`, and applies
+/// any other one; records how many changes each push held.
+struct RefusesOne<'a> {
+    bad: String,
+    status: u16,
+    pushes: &'a std::cell::RefCell<Vec<usize>>,
+    next_rev: Cell<i64>,
+}
+
+impl Api for RefusesOne<'_> {
+    fn login(&self, _: &LoginRequest) -> Result<TokenResponse> {
+        unreachable!("no login in this test")
+    }
+    fn refresh(&self, _: &str) -> Result<TokenResponse> {
+        Ok(tokens("device"))
+    }
+    fn push(&self, _: &str, request: &PushRequest) -> Result<PushResponse> {
+        self.pushes.borrow_mut().push(request.changes.len());
+        if request.changes.iter().any(|change| change.id == self.bad) {
+            return Err(Error::Rejected {
+                status: self.status,
+                detail: "change 0: a row with this id already exists".into(),
+            });
+        }
+        let results = request
+            .changes
+            .iter()
+            .map(|change| {
+                let rev = self.next_rev.get();
+                self.next_rev.set(rev + 1);
+                eninotes_proto::ChangeResult {
+                    change_id: change.change_id.clone(),
+                    outcome: eninotes_proto::Outcome::Applied,
+                    rev,
+                }
+            })
+            .collect();
+        Ok(PushResponse { results })
+    }
+    fn pull(&self, _: &str, _: i64, _: u32, _: bool) -> Result<PullResponse> {
+        Ok(page(1, false))
+    }
+}
+
+fn tokens(device: &str) -> TokenResponse {
+    TokenResponse {
+        access_token: "access".into(),
+        refresh_token: "refresh".into(),
+        expires_in: 900,
+        device_id: device.into(),
+    }
+}
+
+/// A store with its Inbox and three notes, all queued, that has pulled before.
+fn store_with_three_notes() -> (TempDir, Store, [uuid::Uuid; 3]) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("eninotes.db")).unwrap();
+    store.set_sync_value("last_pulled_rev", "1").unwrap();
+    let inbox = store.notebooks().unwrap()[0].id;
+    let notes = [(); 3].map(|()| store.create_note(inbox).unwrap().id);
+    (dir, store, notes)
+}
+
+fn engine_for<A: Api>(api: A) -> Engine<A, MemoryCredentials> {
+    let credentials = MemoryCredentials::default();
+    credentials.save("stored").unwrap();
+    Engine::new(api, credentials)
+}
+
+#[test]
+fn a_change_the_server_refuses_does_not_hold_back_the_others() {
+    let (_dir, store, [a, b, c]) = store_with_three_notes();
+    let pushes = std::cell::RefCell::new(Vec::new());
+    let mut engine = engine_for(RefusesOne {
+        bad: b.to_string(),
+        status: 409,
+        pushes: &pushes,
+        next_rev: Cell::new(10),
+    });
+
+    assert!(matches!(
+        engine.sync_once(&store),
+        Err(Error::Rejected { status: 409, .. })
+    ));
+
+    let left: Vec<_> = store
+        .pending_changes(200)
+        .unwrap()
+        .into_iter()
+        .map(|change| change.id)
+        .collect();
+    assert_eq!(left, [b.to_string()]);
+    assert!(store.note_rev(a).unwrap().is_some());
+    assert!(store.note_rev(c).unwrap().is_some());
+}
+
+#[test]
+fn a_busy_server_is_not_asked_change_by_change() {
+    let (_dir, store, [_, b, _]) = store_with_three_notes();
+    let pushes = std::cell::RefCell::new(Vec::new());
+    let mut engine = engine_for(RefusesOne {
+        bad: b.to_string(),
+        status: 429,
+        pushes: &pushes,
+        next_rev: Cell::new(10),
+    });
+
+    assert!(matches!(
+        engine.sync_once(&store),
+        Err(Error::Rejected { status: 429, .. })
+    ));
+
+    assert_eq!(*pushes.borrow(), [4]);
+    assert_eq!(store.pending_changes(200).unwrap().len(), 4);
+}
+
+/// Answers a login from a script; nothing else is reachable.
+struct LoginOnly {
+    answer: RefCell<Option<Result<TokenResponse>>>,
+}
+
+impl LoginOnly {
+    fn new(answer: Result<TokenResponse>) -> Self {
+        Self {
+            answer: RefCell::new(Some(answer)),
+        }
+    }
+}
+
+impl Api for LoginOnly {
+    fn login(&self, _: &LoginRequest) -> Result<TokenResponse> {
+        self.answer.borrow_mut().take().expect("one login")
+    }
+    fn refresh(&self, _: &str) -> Result<TokenResponse> {
+        unreachable!("a sign-in does not refresh")
+    }
+    fn push(&self, _: &str, _: &PushRequest) -> Result<PushResponse> {
+        unreachable!("a sign-in does not push")
+    }
+    fn pull(&self, _: &str, _: i64, _: u32, _: bool) -> Result<PullResponse> {
+        unreachable!("a sign-in does not pull")
+    }
+}
+
+struct SharedCredentials(Arc<MemoryCredentials>);
+
+impl CredentialStore for SharedCredentials {
+    fn load(&self) -> Result<Option<String>> {
+        self.0.load()
+    }
+    fn save(&self, refresh_token: &str) -> Result<()> {
+        self.0.save(refresh_token)
+    }
+    fn clear(&self) -> Result<()> {
+        self.0.clear()
+    }
+}
+
+fn login_request(email: &str) -> LoginRequest {
+    LoginRequest {
+        email: email.into(),
+        password: "secret".into(),
+        device_name: "pc".into(),
+    }
+}
+
+/// A store that is signed in as `a@x`, and the session that signed in.
+fn signed_in_store() -> (TempDir, Store, Sessions, u64) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("eninotes.db")).unwrap();
+    store.begin_session("https://a", "a@x").unwrap();
+    let sessions = Sessions::default();
+    let running = sessions.begin();
+    (dir, store, sessions, running)
+}
+
+#[test]
+fn a_refused_sign_in_leaves_the_running_session_and_its_token_alone() {
+    let (_dir, store, sessions, running) = signed_in_store();
+    let credentials = Arc::new(MemoryCredentials::default());
+    credentials.save("old").unwrap();
+    let rounds = Mutex::new(());
+
+    let result = Engine::sign_in(
+        LoginOnly::new(Err(Error::Unauthorized)),
+        SharedCredentials(credentials.clone()),
+        &Handover {
+            sessions: &sessions,
+            expected: running,
+            rounds: &rounds,
+        },
+        &store,
+        "https://b",
+        &login_request("b@x"),
+    );
+
+    assert!(matches!(result, Err(Error::Unauthorized)));
+    assert!(sessions.is_current(running));
+    assert_eq!(credentials.load().unwrap().as_deref(), Some("old"));
+    assert_eq!(store.sync_value("account").unwrap().as_deref(), Some("a@x"));
+}
+
+/// Records which account the store held when the token was saved.
+struct RecordsAccount {
+    path: std::path::PathBuf,
+    account_at_save: Rc<RefCell<Option<Option<String>>>>,
+}
+
+impl CredentialStore for RecordsAccount {
+    fn load(&self) -> Result<Option<String>> {
+        Ok(None)
+    }
+    fn save(&self, _: &str) -> Result<()> {
+        let store = Store::open(&self.path).unwrap();
+        *self.account_at_save.borrow_mut() = Some(store.sync_value("account").unwrap());
+        Ok(())
+    }
+    fn clear(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_sign_in_records_the_account_before_it_keeps_the_new_token() {
+    let (dir, store, sessions, running) = signed_in_store();
+    let account_at_save = Rc::new(RefCell::new(None));
+    let rounds = Mutex::new(());
+
+    let result = Engine::sign_in(
+        LoginOnly::new(Ok(tokens("device-b"))),
+        RecordsAccount {
+            path: dir.path().join("eninotes.db"),
+            account_at_save: account_at_save.clone(),
+        },
+        &Handover {
+            sessions: &sessions,
+            expected: running,
+            rounds: &rounds,
+        },
+        &store,
+        "https://b",
+        &login_request("b@x"),
+    );
+
+    let Ok((_engine, session)) = result else {
+        panic!("the sign-in should work");
+    };
+    assert_eq!(
+        *account_at_save.borrow(),
+        Some(Some("b@x".to_owned())),
+        "the account is recorded before the token is kept"
+    );
+    assert_ne!(session, running);
+    assert!(sessions.is_current(session));
+    assert_eq!(
+        store.sync_value("device_id").unwrap().as_deref(),
+        Some("device-b")
+    );
+}
+
+/// Cannot keep a token, but can forget one.
+struct CannotSave(Rc<RefCell<Option<String>>>);
+
+impl CredentialStore for CannotSave {
+    fn load(&self) -> Result<Option<String>> {
+        Ok(self.0.borrow().clone())
+    }
+    fn save(&self, _: &str) -> Result<()> {
+        Err(Error::Credentials("the vault is locked".into()))
+    }
+    fn clear(&self) -> Result<()> {
+        *self.0.borrow_mut() = None;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_sign_in_that_cannot_keep_its_token_leaves_no_token_behind() {
+    let (_dir, store, sessions, running) = signed_in_store();
+    let held = Rc::new(RefCell::new(Some("old".to_owned())));
+    let rounds = Mutex::new(());
+
+    let result = Engine::sign_in(
+        LoginOnly::new(Ok(tokens("device-b"))),
+        CannotSave(held.clone()),
+        &Handover {
+            sessions: &sessions,
+            expected: running,
+            rounds: &rounds,
+        },
+        &store,
+        "https://b",
+        &login_request("b@x"),
+    );
+
+    assert!(matches!(result, Err(Error::Credentials(_))));
+    assert_eq!(*held.borrow(), None);
+}
+
+#[test]
+fn a_sign_in_overtaken_by_a_sign_out_changes_nothing() {
+    let (_dir, store, sessions, _running) = signed_in_store();
+    let credentials = Arc::new(MemoryCredentials::default());
+    credentials.save("old").unwrap();
+    let rounds = Mutex::new(());
+    let expected = sessions.current();
+    sessions.end(|| {});
+
+    let result = Engine::sign_in(
+        LoginOnly::new(Ok(tokens("device-b"))),
+        SharedCredentials(credentials.clone()),
+        &Handover {
+            sessions: &sessions,
+            expected,
+            rounds: &rounds,
+        },
+        &store,
+        "https://b",
+        &login_request("b@x"),
+    );
+
+    assert!(matches!(result, Err(Error::NotSignedIn)));
+    assert_eq!(store.sync_value("account").unwrap().as_deref(), Some("a@x"));
+    assert_eq!(credentials.load().unwrap().as_deref(), Some("old"));
 }

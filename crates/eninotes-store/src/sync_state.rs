@@ -110,7 +110,8 @@ impl Store {
     /// After a full resync: forgets the rows the server did not send again,
     /// unless they hold changes that were never sent. The server purged
     /// those, so what is left of them is sent again as new, with the notebook
-    /// that holds it. Ends the resync.
+    /// that holds it. A notebook only known from its notes is sent with the
+    /// time it is sent as its dates. Ends the resync.
     pub fn drop_unseen(
         &self,
         notebooks: &std::collections::HashSet<String>,
@@ -157,6 +158,18 @@ impl Store {
             ))
             .execute(&mut *tx)
             .await?;
+            // A notebook only known from its notes has no dates yet: it is
+            // sent with the time it is sent.
+            sqlx::query(concat!(
+                "UPDATE notebooks
+                 SET created_at = CASE WHEN created_at = '' THEN ?1 ELSE created_at END,
+                     updated_at = CASE WHEN updated_at = '' THEN ?1 ELSE updated_at END
+                 WHERE (created_at = '' OR updated_at = '') AND ",
+                unseen_notebooks!()
+            ))
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
             // A purged notebook that still matters goes again too: it has
             // changes of its own, or holds a note that is not on the server.
             sqlx::query(concat!(
@@ -180,7 +193,8 @@ impl Store {
             sqlx::query(
                 "DELETE FROM notebooks WHERE rev IS NOT NULL
                    AND id NOT IN (SELECT id FROM seen WHERE entity = 'notebook')
-                   AND id NOT IN (SELECT entity_id FROM outbox WHERE entity = 'notebook')",
+                   AND id NOT IN (SELECT entity_id FROM outbox WHERE entity = 'notebook')
+                   AND id NOT IN (SELECT notebook_id FROM notes)",
             )
             .execute(&mut *tx)
             .await?;
@@ -199,7 +213,9 @@ impl Store {
     /// is another account than before, what the old one's server knew means
     /// nothing to the new one: the pull position is forgotten and every row
     /// is queued as new. Returns whether that happened. Another address for
-    /// the same account keeps everything.
+    /// the same account keeps everything. A notebook only known from its notes
+    /// is sent with the time it is sent as its dates, or forgotten when it
+    /// holds no note.
     pub fn begin_session(&self, server_url: &str, account: &str) -> Result<bool> {
         let account = account.trim().to_lowercase();
         let now = self.now();
@@ -222,6 +238,25 @@ impl Store {
                 sqlx::query("UPDATE notes SET rev = NULL")
                     .execute(&mut *tx)
                     .await?;
+                // A notebook only known from its notes: forgotten when it holds
+                // none any more, otherwise sent with the time it is sent.
+                sqlx::query(
+                    "DELETE FROM notebooks
+                     WHERE created_at = ''
+                       AND NOT EXISTS (SELECT 1 FROM notes WHERE notebook_id = notebooks.id)
+                       AND id NOT IN (SELECT entity_id FROM outbox WHERE entity = 'notebook')",
+                )
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "UPDATE notebooks
+                     SET created_at = CASE WHEN created_at = '' THEN ?1 ELSE created_at END,
+                         updated_at = CASE WHEN updated_at = '' THEN ?1 ELSE updated_at END
+                     WHERE created_at = '' OR updated_at = ''",
+                )
+                .bind(&now)
+                .execute(&mut *tx)
+                .await?;
                 sqlx::query(
                     "INSERT INTO outbox (entity, entity_id, fields, base_rev, queued_at)
                      SELECT 'notebook', id, '{\"create\":1}', NULL, ? FROM notebooks WHERE true

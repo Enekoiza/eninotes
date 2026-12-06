@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{Error, Result, Summary};
+use crate::{Error, Failure, Result, Summary};
 
 /// What the status bar shows (FR-SY-04).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,7 +20,7 @@ pub enum Status {
     Offline,
     /// The server no longer accepts this device; syncing waits for a new sign-in.
     SignedOut,
-    Error(String),
+    Error(Failure),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -135,7 +135,7 @@ fn outcome(result: Result<Summary>) -> (Status, Option<Summary>) {
         Ok(summary) => (Status::Synced, Some(summary)),
         Err(Error::Offline(_)) => (Status::Offline, None),
         Err(Error::Unauthorized | Error::NotSignedIn) => (Status::SignedOut, None),
-        Err(error) => (Status::Error(error.to_string()), None),
+        Err(error) => (Status::Error(error.failure()), None),
     }
 }
 

@@ -23,7 +23,7 @@ pub fn status_bar(app: &mut App, ui: &mut Ui) {
                 Status::Syncing => strings::SYNC_SYNCING.to_owned(),
                 Status::Offline => strings::SYNC_OFFLINE.to_owned(),
                 Status::SignedOut => strings::SYNC_SIGNED_OUT.to_owned(),
-                Status::Error(reason) => strings::sync_error(reason),
+                Status::Error(failure) => strings::sync_error(*failure),
             };
             if matches!(status, Status::Error(_) | Status::SignedOut) {
                 ui.colored_label(ui.visuals().error_fg_color, text);

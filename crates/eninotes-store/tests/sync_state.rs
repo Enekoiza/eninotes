@@ -3,7 +3,7 @@
 mod common;
 
 use common::TestStore;
-use eninotes_proto::Entity;
+use eninotes_proto::{Entity, Group};
 use eninotes_store::Settled;
 
 fn rev_of_note(test: &TestStore, id: uuid::Uuid) -> Option<i64> {
@@ -40,6 +40,7 @@ fn settling_removes_the_change_and_records_the_revision() {
             entity: Entity::Note,
             id: note.id.to_string(),
             rev: Some(7),
+            content: None,
         }])
         .unwrap();
     assert_eq!(rev_of_note(&test, note.id), Some(7));
@@ -53,7 +54,25 @@ fn settling_removes_the_change_and_records_the_revision() {
 }
 
 #[test]
-fn a_conflict_copy_settles_the_change_but_leaves_the_revision_alone() {
+fn a_conflict_copy_settles_the_change_and_marks_the_row_as_from_its_base() {
+    let test = TestStore::new();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    test.settle_all();
+    pulled(&test, note.id, test.inbox(), "remota", 3);
+    test.store
+        .update_note_from(note.id, "mío", "", Some(1))
+        .unwrap();
+    settle_as_conflict_copy(&test, note.id);
+    assert_eq!(rev_of_note(&test, note.id), Some(1));
+    assert!(test.store.pending_changes(200).unwrap().is_empty());
+    assert_eq!(
+        test.store.sync_value("last_pulled_rev").unwrap().as_deref(),
+        Some("2")
+    );
+}
+
+#[test]
+fn a_conflict_copy_writes_no_cursor_when_there_is_none() {
     let test = TestStore::new();
     let note = test.store.create_note(test.inbox()).unwrap();
     test.settle_all();
@@ -65,6 +84,7 @@ fn a_conflict_copy_settles_the_change_but_leaves_the_revision_alone() {
             entity: Entity::Note,
             id: note.id.to_string(),
             rev: None,
+            content: None,
         }])
         .unwrap();
     assert_eq!(rev_of_note(&test, note.id), Some(1));
@@ -116,6 +136,7 @@ fn settle_as_conflict_copy(test: &TestStore, id: uuid::Uuid) {
             entity: Entity::Note,
             id: id.to_string(),
             rev: None,
+            content: None,
         }])
         .unwrap();
 }
@@ -214,6 +235,7 @@ fn a_conflict_copy_on_a_row_without_a_revision_pulls_again_from_one() {
             entity: Entity::Note,
             id: note.id.to_string(),
             rev: None,
+            content: None,
         }])
         .unwrap();
     assert_eq!(
@@ -308,11 +330,16 @@ fn an_edit_made_while_a_change_was_on_the_way_stays_queued_from_the_new_revision
             entity: Entity::Note,
             id: note.id.to_string(),
             rev: Some(5),
+            content: Some(("uno".into(), String::new())),
         }])
         .unwrap();
     let left = test.store.pending_changes(200).unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].base_rev, Some(5));
+    assert!(left[0].groups.contains(&Group::Content {
+        title: "dos".into(),
+        body: String::new()
+    }));
     assert_ne!(left[0].change_id, sent[0].change_id);
 }
 
@@ -500,4 +527,154 @@ fn signing_in_with_another_url_but_the_same_account_keeps_the_sync_state() {
         test.store.sync_value("server_url").unwrap().as_deref(),
         Some("https://b.example")
     );
+}
+
+fn pending_of(test: &TestStore, id: uuid::Uuid) -> Option<eninotes_proto::Change> {
+    let id = id.to_string();
+    test.store
+        .pending_changes(200)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == id)
+}
+
+#[test]
+fn signing_in_to_another_account_sends_a_pending_notebook_with_real_dates() {
+    let test = TestStore::new();
+    test.store
+        .begin_session("https://a.example", "a@x")
+        .unwrap();
+    test.settle_all();
+    let placeholder_id = uuid::Uuid::now_v7();
+    pulled(&test, uuid::Uuid::now_v7(), placeholder_id, "remota", 5);
+
+    assert!(
+        test.store
+            .begin_session("https://a.example", "b@x")
+            .unwrap()
+    );
+
+    let change = pending_of(&test, placeholder_id).expect("the notebook is queued");
+    assert!(change.created_at.is_some_and(|at| !at.is_empty()));
+    assert!(!change.updated_at.is_empty());
+    assert!(change.groups.contains(&Group::Name { name: "…".into() }));
+}
+
+#[test]
+fn signing_in_to_another_account_forgets_an_empty_pending_notebook() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    test.store
+        .begin_session("https://a.example", "a@x")
+        .unwrap();
+    test.settle_all();
+    let placeholder_id = uuid::Uuid::now_v7();
+    let note = uuid::Uuid::now_v7();
+    pulled(&test, note, placeholder_id, "remota", 5);
+    pulled(&test, note, inbox, "remota", 6);
+
+    assert!(
+        test.store
+            .begin_session("https://a.example", "b@x")
+            .unwrap()
+    );
+
+    assert!(
+        test.store
+            .notebooks()
+            .unwrap()
+            .iter()
+            .all(|n| n.id != placeholder_id)
+    );
+    assert!(pending_of(&test, placeholder_id).is_none());
+}
+
+#[test]
+fn a_resync_sends_a_pending_notebook_that_holds_unsent_notes_with_real_dates() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    test.settle_all();
+    let placeholder_id = uuid::Uuid::now_v7();
+    let note = uuid::Uuid::now_v7();
+    pulled(&test, note, placeholder_id, "remota", 5);
+    test.store.update_note(note, "editada", "").unwrap();
+
+    test.store.drop_unseen(&set(&[inbox]), &set(&[])).unwrap();
+
+    let pending = test.store.pending_changes(200).unwrap();
+    let book = pending
+        .iter()
+        .position(|c| c.id == placeholder_id.to_string())
+        .expect("the notebook is sent");
+    let text = pending
+        .iter()
+        .position(|c| c.id == note.to_string())
+        .expect("the note is sent");
+    assert!(book < text);
+    assert!(
+        pending[book]
+            .created_at
+            .as_ref()
+            .is_some_and(|at| !at.is_empty())
+    );
+    assert_eq!(pending[book].base_rev, None);
+}
+
+#[test]
+fn a_resync_never_deletes_a_notebook_that_still_holds_notes() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    test.settle_all();
+    let placeholder_id = uuid::Uuid::now_v7();
+    let note = uuid::Uuid::now_v7();
+    pulled(&test, note, placeholder_id, "remota", 5);
+
+    test.store
+        .drop_unseen(&set(&[inbox]), &set(&[note]))
+        .unwrap();
+
+    assert!(test.store.note_rev(note).is_ok_and(|rev| rev == Some(5)));
+}
+
+#[test]
+fn a_pin_made_while_a_conflicted_text_was_on_the_way_does_not_send_the_text_again() {
+    let test = TestStore::new();
+    let id = conflicted(&test);
+    let sent = test.store.pending_changes(200).unwrap();
+    test.store.set_pinned(id, true).unwrap();
+    test.store
+        .settle_pushed(&[Settled {
+            change_id: sent[0].change_id.clone(),
+            entity: Entity::Note,
+            id: id.to_string(),
+            rev: None,
+            content: Some(("mía".into(), String::new())),
+        }])
+        .unwrap();
+    let left = test.store.pending_changes(200).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].groups, [Group::Flags { pinned: true }]);
+}
+
+#[test]
+fn a_pin_made_while_an_accepted_text_was_on_the_way_sends_only_the_pin() {
+    let test = TestStore::new();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    test.settle_all();
+    test.store.update_note(note.id, "uno", "").unwrap();
+    let sent = test.store.pending_changes(200).unwrap();
+    test.store.set_pinned(note.id, true).unwrap();
+    test.store
+        .settle_pushed(&[Settled {
+            change_id: sent[0].change_id.clone(),
+            entity: Entity::Note,
+            id: note.id.to_string(),
+            rev: Some(5),
+            content: Some(("uno".into(), String::new())),
+        }])
+        .unwrap();
+    let left = test.store.pending_changes(200).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].groups, [Group::Flags { pinned: true }]);
+    assert_eq!(left[0].base_rev, Some(5));
 }

@@ -22,6 +22,11 @@ pub struct Settled {
     /// had locally (never below 1, never forward), so the next pull brings the
     /// original and the copy.
     pub rev: Option<i64>,
+    /// The title and body the change carried, if it carried them. A text that
+    /// went out unchanged is not queued again. Always `None` for a create: a
+    /// create keeps its id when its row is edited again, so its answer may be
+    /// for an earlier text.
+    pub content: Option<(String, String)>,
 }
 
 impl Store {
@@ -88,7 +93,8 @@ impl Store {
 
     /// Takes sent changes off the queue and records the revisions the server
     /// gave. A row edited again while its change was on the way stays queued,
-    /// from the revision the server just gave it.
+    /// from the revision the server just gave it. A text that went out
+    /// unchanged is not queued again.
     pub fn settle_pushed(&self, settled: &[Settled]) -> Result<()> {
         self.run(async {
             let mut tx = self.write_tx().await?;
@@ -122,6 +128,23 @@ impl Store {
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
+                // The row was edited while the change was on the way: a text
+                // that went out unchanged is not queued again.
+                if removed == 0
+                    && one.entity == Entity::Note
+                    && let Some((title, body)) = &one.content
+                {
+                    sqlx::query(
+                        "UPDATE outbox SET fields = json_remove(fields, '$.content')
+                         WHERE entity = 'note' AND entity_id = ?1
+                           AND EXISTS (SELECT 1 FROM notes WHERE id = ?1 AND title = ?2 AND body = ?3)",
+                    )
+                    .bind(&one.id)
+                    .bind(title)
+                    .bind(body)
+                    .execute(&mut *tx)
+                    .await?;
+                }
                 let update = match one.entity {
                     Entity::Note => "UPDATE notes SET rev = ? WHERE id = ?",
                     Entity::Notebook => "UPDATE notebooks SET rev = ? WHERE id = ?",
@@ -158,6 +181,11 @@ impl Store {
                         .execute(&mut *tx)
                         .await?;
                     }
+                    sqlx::query("DELETE FROM outbox WHERE entity = ? AND entity_id = ? AND fields = '{}'")
+                        .bind(entity)
+                        .bind(&one.id)
+                        .execute(&mut *tx)
+                        .await?;
                     continue;
                 };
                 sqlx::query(update)
@@ -177,6 +205,11 @@ impl Store {
                     .bind(&one.id)
                     .execute(&mut *tx)
                     .await?;
+                    sqlx::query("DELETE FROM outbox WHERE entity = ? AND entity_id = ? AND fields = '{}'")
+                        .bind(entity)
+                        .bind(&one.id)
+                        .execute(&mut *tx)
+                        .await?;
                 }
             }
             tx.commit().await?;

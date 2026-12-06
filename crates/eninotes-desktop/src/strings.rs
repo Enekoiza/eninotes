@@ -1,4 +1,5 @@
 //! Every user-facing string (es-ES, NFR-13), kept in one place.
+use eninotes_sync::Failure;
 use jiff::{Timestamp, tz::TimeZone};
 
 pub const WINDOW_TITLE: &str = "Eninotes";
@@ -142,8 +143,22 @@ pub const SYNC_NOW: &str = "Sincronizar ahora";
 pub const SIGN_IN: &str = "Iniciar sesión…";
 pub const SIGN_OUT: &str = "Cerrar sesión";
 
-pub fn sync_error(reason: &str) -> String {
-    format!("Error de sincronización: {reason}")
+/// Why a sync or a sign-in failed, in words for the user.
+pub fn failure_reason(failure: Failure) -> String {
+    match failure {
+        Failure::Rejected(status) => {
+            format!("el servidor ha rechazado la petición (código {status})")
+        }
+        Failure::Credentials => {
+            "no se ha podido usar el Administrador de credenciales de Windows".to_owned()
+        }
+        Failure::Store => "no se han podido leer o guardar las notas en este equipo".to_owned(),
+        Failure::Unexpected => "ha ocurrido un error inesperado".to_owned(),
+    }
+}
+
+pub fn sync_error(failure: Failure) -> String {
+    format!("Error de sincronización: {}", failure_reason(failure))
 }
 
 pub const SERVER_URL: &str = "Dirección del servidor";
@@ -156,6 +171,12 @@ pub const SIGN_IN_OFFLINE: &str = "No se puede conectar con el servidor";
 pub const SIGN_IN_INSECURE: &str = "La dirección del servidor debe empezar por https://. Solo se admite http:// para un servidor en este mismo equipo.";
 pub const SIGNING_IN: &str = "Entrando…";
 
-pub fn sign_in_failed(reason: &str) -> String {
-    format!("No se ha podido iniciar sesión: {reason}")
+pub const SIGN_IN_REPLACED: &str =
+    "La sesión ha cambiado mientras se iniciaba: vuelve a intentarlo";
+
+pub fn sign_in_failed(failure: Failure) -> String {
+    format!(
+        "No se ha podido iniciar sesión: {}",
+        failure_reason(failure)
+    )
 }

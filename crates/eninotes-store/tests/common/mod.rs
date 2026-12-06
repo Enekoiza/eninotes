@@ -53,6 +53,7 @@ impl TestStore {
                 entity: c.entity,
                 id: c.id.clone(),
                 rev: Some(1),
+                content: None,
             })
             .collect();
         self.store.settle_pushed(&settled).unwrap();

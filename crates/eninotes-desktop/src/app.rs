@@ -327,7 +327,7 @@ impl App {
                 });
                 Ok(())
             }
-            None => Err(SignInError::Other(String::new())),
+            None => Err(SignInError::Failed(eninotes_sync::Failure::Unexpected)),
         }
     }
 
@@ -488,7 +488,10 @@ impl App {
         if self.selected() == Some(id) || !self.flush() {
             return;
         }
-        let rev = self.store.note_seen_rev(id).ok().flatten();
+        let seen = self.store.note_seen_rev(id);
+        let Some(rev) = self.report(seen) else {
+            return;
+        };
         if let Some(editor) = self.note(id).map(|note| Editor::new(note, rev)) {
             self.editor = Some(editor);
         }

@@ -31,6 +31,7 @@ fn two_connections_writing_at_once_never_fail_busy() {
                     entity: c.entity,
                     id: c.id.clone(),
                     rev: Some(1),
+                    content: None,
                 })
                 .collect();
             syncer.settle_pushed(&settled).unwrap();

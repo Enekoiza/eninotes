@@ -12,7 +12,7 @@ use eninotes_desktop::{
     strings,
     sync::{SignIn, SignInError, SyncService},
 };
-use eninotes_sync::Status;
+use eninotes_sync::{Failure, Status};
 
 #[derive(Default)]
 struct Shared {
@@ -133,8 +133,12 @@ fn the_status_bar_shows_each_state() {
         (Status::Offline, strings::SYNC_OFFLINE.to_owned()),
         (Status::SignedOut, strings::SYNC_SIGNED_OUT.to_owned()),
         (
-            Status::Error("el servidor respondió 500".into()),
-            strings::sync_error("el servidor respondió 500"),
+            Status::Error(Failure::Rejected(500)),
+            strings::sync_error(Failure::Rejected(500)),
+        ),
+        (
+            Status::Error(Failure::Store),
+            strings::sync_error(Failure::Store),
         ),
     ] {
         let fake = Fake::signed_in(status);
@@ -196,8 +200,16 @@ fn a_refused_sign_in_says_why_and_keeps_the_dialog() {
         ),
         (|| SignInError::Offline, strings::SIGN_IN_OFFLINE.to_owned()),
         (
-            || SignInError::Other("sin rastro".into()),
-            strings::sign_in_failed("sin rastro"),
+            || SignInError::Failed(Failure::Store),
+            strings::sign_in_failed(Failure::Store),
+        ),
+        (
+            || SignInError::Failed(Failure::Credentials),
+            strings::sign_in_failed(Failure::Credentials),
+        ),
+        (
+            || SignInError::Replaced,
+            strings::SIGN_IN_REPLACED.to_owned(),
         ),
     ] {
         let fake = Fake::default();
@@ -211,6 +223,18 @@ fn a_refused_sign_in_says_why_and_keeps_the_dialog() {
         assert!(ui.query_by_label(&message).is_some(), "missing {message}");
         assert!(ui.query_by_label(strings::SIGN_IN_BUTTON).is_some());
     }
+}
+
+#[test]
+fn failures_read_in_spanish() {
+    assert_eq!(
+        strings::sync_error(Failure::Rejected(409)),
+        "Error de sincronización: el servidor ha rechazado la petición (código 409)"
+    );
+    assert_eq!(
+        strings::sign_in_failed(Failure::Store),
+        "No se ha podido iniciar sesión: no se han podido leer o guardar las notas en este equipo"
+    );
 }
 
 #[test]
@@ -262,6 +286,7 @@ fn settle_all(store: &Store) {
             entity: c.entity,
             id: c.id.clone(),
             rev: Some(1),
+            content: None,
         })
         .collect();
     store.settle_pushed(&settled).unwrap();
@@ -391,6 +416,7 @@ fn settle_as_conflict_copy(store: &Store, id: uuid::Uuid) {
             entity: change.entity,
             id: id.to_string(),
             rev: None,
+            content: None,
         }])
         .unwrap();
 }

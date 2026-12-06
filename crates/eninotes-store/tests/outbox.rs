@@ -203,6 +203,7 @@ fn a_new_note_edited_while_its_create_was_on_the_way_is_sent_next_as_an_edit() {
             entity: Entity::Note,
             id: note.id.to_string(),
             rev: Some(5),
+            content: None,
         }])
         .unwrap();
     let next = pending_for(&test, note.id);

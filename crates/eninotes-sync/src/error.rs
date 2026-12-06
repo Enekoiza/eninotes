@@ -19,6 +19,31 @@ pub enum Error {
     Store(eninotes_store::Error),
 }
 
+/// What went wrong, for the user; no technical detail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The server answered with this status and refused the request.
+    Rejected(u16),
+    /// The credential store could not be used.
+    Credentials,
+    /// The local notes could not be read or saved.
+    Store,
+    /// Anything else, such as an answer that was not understood.
+    Unexpected,
+}
+
+impl Error {
+    /// What to tell the user about this error.
+    pub fn failure(&self) -> Failure {
+        match self {
+            Self::Rejected { status, .. } => Failure::Rejected(*status),
+            Self::Credentials(_) => Failure::Credentials,
+            Self::Store(_) => Failure::Store,
+            _ => Failure::Unexpected,
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl std::fmt::Display for Error {

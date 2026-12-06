@@ -31,6 +31,17 @@ impl Sessions {
         *current
     }
 
+    /// Starts a new session only if `expected` is still the current one: a
+    /// sign-out or another sign-in since then wins.
+    pub fn begin_after(&self, expected: u64) -> Option<u64> {
+        let mut current = self.lock();
+        if *current != expected {
+            return None;
+        }
+        *current += 1;
+        Some(*current)
+    }
+
     /// Ends the current session and runs `clear` before anything else can
     /// save a token.
     pub fn end(&self, clear: impl FnOnce()) {

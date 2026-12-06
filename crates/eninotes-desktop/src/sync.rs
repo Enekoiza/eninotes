@@ -16,8 +16,8 @@ use eninotes_store::Store;
 #[cfg(windows)]
 use eninotes_sync::WindowsCredentials;
 use eninotes_sync::{
-    CredentialStore, Engine, Error, Guarded, HttpApi, Scheduler, Sessions, Status, Summary, Timing,
-    server_url,
+    CredentialStore, Engine, Error, Failure, Guarded, Handover, HttpApi, Scheduler, Sessions,
+    Status, Summary, Timing, server_url,
 };
 
 /// What the sign-in dialog collects.
@@ -37,7 +37,10 @@ pub enum SignInError {
     Offline,
     /// The address is not `https://`, nor `http://` for this same PC.
     InsecureUrl,
-    Other(String),
+    /// A sign-out or another sign-in came first; nothing changed.
+    Replaced,
+    /// Anything else, for the user.
+    Failed(Failure),
 }
 
 pub trait SyncService {
@@ -72,8 +75,7 @@ type SessionEngine = Engine<HttpApi, Guarded<Credentials>>;
 
 /// A sign-in running on a thread of its own.
 struct Attempt {
-    session: u64,
-    outcome: Receiver<Result<SessionEngine, SignInError>>,
+    outcome: Receiver<Result<(SessionEngine, u64), SignInError>>,
 }
 
 /// Syncs the database at `path` in a thread of its own, which has its own
@@ -170,7 +172,8 @@ fn sign_in_error(error: Error) -> SignInError {
     match error {
         Error::Unauthorized => SignInError::Rejected,
         Error::Offline(_) => SignInError::Offline,
-        other => SignInError::Other(other.to_string()),
+        Error::NotSignedIn => SignInError::Replaced,
+        other => SignInError::Failed(other.failure()),
     }
 }
 
@@ -204,13 +207,9 @@ impl SyncService for LiveSync {
             self.ready = Some(Err(SignInError::InsecureUrl));
             return;
         };
-        // Replaces any session that was running.
-        self.scheduler = None;
-        let session = self.sessions.begin();
-        let mut engine = Engine::new(
-            HttpApi::new(&url),
-            self.sessions.guard(session, Self::credentials()),
-        );
+        // The running session goes on until the new one takes over.
+        let expected = self.sessions.current();
+        let sessions = self.sessions.clone();
         let login = LoginRequest {
             email: request.email.trim().to_owned(),
             password: request.password.clone(),
@@ -222,20 +221,26 @@ impl SyncService for LiveSync {
         // The server may take a while: the window must stay alive meanwhile.
         std::thread::spawn(move || {
             let result = (|| {
-                let store =
-                    Store::open(&path).map_err(|error| SignInError::Other(error.to_string()))?;
-                engine.login(&store, &login).map_err(sign_in_error)?;
-                // Not while a round is working on the store.
-                let _turn = rounds.lock().unwrap_or_else(PoisonError::into_inner);
-                store
-                    .begin_session(&url, &login.email)
-                    .map_err(|error| SignInError::Other(error.to_string()))?;
-                Ok(engine)
+                let store = Store::open(&path).map_err(|_| SignInError::Failed(Failure::Store))?;
+                let handover = Handover {
+                    sessions: &sessions,
+                    expected,
+                    rounds: &rounds,
+                };
+                Engine::sign_in(
+                    HttpApi::new(&url),
+                    Self::credentials(),
+                    &handover,
+                    &store,
+                    &url,
+                    &login,
+                )
+                .map_err(sign_in_error)
             })();
             send.send(result).ok();
             context.request_repaint();
         });
-        self.attempt = Some(Attempt { session, outcome });
+        self.attempt = Some(Attempt { outcome });
     }
 
     fn poll_sign_in(&mut self) -> Option<Result<(), SignInError>> {
@@ -243,23 +248,19 @@ impl SyncService for LiveSync {
             return Some(ready);
         }
         let attempt = self.attempt.as_ref()?;
-        let session = attempt.session;
         let result = match attempt.outcome.try_recv() {
             Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(SignInError::Other(
-                "the sign-in stopped unexpectedly".into(),
-            )),
+            Err(TryRecvError::Disconnected) => Err(SignInError::Failed(Failure::Unexpected)),
             Ok(result) => result,
         };
         self.attempt = None;
         match result {
-            Ok(engine) if self.sessions.is_current(session) => {
+            Ok((engine, session)) if self.sessions.is_current(session) => {
+                // Replacing the scheduler stops the old one.
                 self.start_scheduler(engine, session);
                 Some(Ok(()))
             }
-            Ok(_) => Some(Err(SignInError::Other(
-                "the sign-in was replaced by a later one".into(),
-            ))),
+            Ok(_) => Some(Err(SignInError::Replaced)),
             Err(error) => Some(Err(error)),
         }
     }

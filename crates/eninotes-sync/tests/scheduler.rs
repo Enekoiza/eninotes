@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eninotes_sync::{Error, Scheduler, Status, Summary, Timing};
+use eninotes_sync::{Error, Failure, Scheduler, Status, Summary, Timing};
 
 const INTERVAL: Duration = Duration::from_millis(400);
 const DEBOUNCE: Duration = Duration::from_millis(80);
@@ -120,10 +120,9 @@ fn the_status_follows_the_outcome() {
     );
     wait_for("offline", || scheduler.status() == Status::Offline);
     scheduler.sync_now();
-    wait_for(
-        "an error with its reason",
-        || matches!(scheduler.status(), Status::Error(reason) if reason.contains("500")),
-    );
+    wait_for("an error with its reason", || {
+        scheduler.status() == Status::Error(Failure::Rejected(500))
+    });
     scheduler.sync_now();
     wait_for("synced again", || scheduler.status() == Status::Synced);
 }

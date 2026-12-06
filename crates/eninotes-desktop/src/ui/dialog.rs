@@ -177,7 +177,8 @@ fn sign_in_message(error: SignInError) -> String {
         SignInError::Rejected => strings::SIGN_IN_REFUSED.to_owned(),
         SignInError::Offline => strings::SIGN_IN_OFFLINE.to_owned(),
         SignInError::InsecureUrl => strings::SIGN_IN_INSECURE.to_owned(),
-        SignInError::Other(reason) => strings::sign_in_failed(&reason),
+        SignInError::Replaced => strings::SIGN_IN_REPLACED.to_owned(),
+        SignInError::Failed(failure) => strings::sign_in_failed(failure),
     }
 }
 

@@ -135,6 +135,17 @@ fn a_failed_save_keeps_the_text() {
 }
 
 #[test]
+fn a_note_whose_revision_cannot_be_read_does_not_open() {
+    let mut ui = app("");
+    let open = ui.state().selected();
+    sql(ui.dir.path(), "DROP TABLE outbox");
+    ui.get_by_label("Otra").click();
+    ui.run_steps(3);
+    assert_eq!(ui.state().selected(), open);
+    ui.get_by_label(strings::DISMISS);
+}
+
+#[test]
 fn closing_saves_what_is_unsaved() {
     let mut ui = app("");
     type_body(&mut ui, "dos");
