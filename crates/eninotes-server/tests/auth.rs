@@ -181,12 +181,15 @@ async fn attempts_turned_away_by_address_do_not_use_the_shared_limit() {
     let app = TestApp::start().await;
     let wrong = credentials(EMAIL, "wrong", "PC");
 
-    // One address pushing past its own limit: the last three never reach the shared one.
+    // One address sends more attempts than the shared limit holds (20). Only the
+    // first five reach it; if the other twenty used it up as well, the sign-in
+    // from another address below would get 429.
     let mut statuses = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..25 {
         statuses.push(app.post("/v1/auth/login", &wrong).await.status().as_u16());
     }
-    assert_eq!(statuses, [401, 401, 401, 401, 401, 429, 429, 429]);
+    let expected: Vec<u16> = [401; 5].into_iter().chain([429; 20]).collect();
+    assert_eq!(statuses, expected);
 
     let elsewhere = app
         .client
