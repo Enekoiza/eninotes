@@ -71,6 +71,8 @@ impl Client {
             .timeout(TIMEOUT)
             // A redirect would carry the token to another host.
             .redirect(redirect::Policy::none())
+            // A proxy from the environment would see the token; only `VAULT_TOKEN` is read.
+            .no_proxy()
             .build()
             .map_err(unreachable)?;
         Ok(Self {
@@ -129,4 +131,16 @@ fn check(response: reqwest::Response) -> Result<reqwest::Response, Error> {
 
 fn unreachable(error: reqwest::Error) -> Error {
     Error::Unreachable(error.without_url().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Client;
+
+    #[test]
+    fn never_sends_requests_through_a_proxy() {
+        let client = Client::new("http://127.0.0.1:8200", "token".to_owned()).unwrap();
+        let shown = format!("{:?}", client.http);
+        assert!(!shown.contains("proxies"), "{shown}");
+    }
 }
