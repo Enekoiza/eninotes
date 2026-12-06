@@ -21,7 +21,9 @@ use uuid::Uuid;
 use crate::{
     hotkey,
     store::{Error, Result, SearchHit, Store, Trash},
-    strings, transfer,
+    strings,
+    sync::{SignIn, SignInError, SyncService},
+    transfer,
     ui::{
         capture::{self, Capture},
         dialog::Dialog,
@@ -70,6 +72,8 @@ pub struct App {
     excerpts: HashMap<Uuid, String>,
     /// The last thing that went wrong, shown until dismissed.
     pub(crate) error: Option<String>,
+    /// Absent where there is nothing to sync with, as in most tests.
+    pub(crate) sync: Option<Box<dyn SyncService>>,
 }
 
 impl App {
@@ -108,6 +112,7 @@ impl App {
             markdown: CommonMarkCache::default(),
             excerpts: HashMap::new(),
             error: None,
+            sync: None,
         })
     }
 
@@ -128,6 +133,12 @@ impl App {
     /// The zone dates are shown in.
     pub fn with_time_zone(mut self, time_zone: TimeZone) -> Self {
         self.time_zone = time_zone;
+        self
+    }
+
+    /// Connects the app to a sync (SRS 6).
+    pub fn with_sync(mut self, sync: Box<dyn SyncService>) -> Self {
+        self.sync = Some(sync);
         self
     }
 
@@ -154,6 +165,10 @@ impl App {
         editor::autosave(self, ctx);
         capture::poll(self, ctx);
         self.guard_close(ctx);
+        if self.sync.as_ref().is_some_and(|sync| sync.take_updates()) {
+            // What arrived is not a local change: it must not trigger a round.
+            self.refresh();
+        }
     }
 
     /// Keeps the window open while closing would lose text.
@@ -274,11 +289,71 @@ impl App {
             .ok()
     }
 
-    /// Reads the notebooks and the current board again.
+    /// Reads the notebooks and the current board again, after a local change.
     pub(crate) fn reload(&mut self) {
+        self.refresh();
+        self.sync_changed();
+    }
+
+    /// Lets the sync know something changed here (FR-SY-02).
+    fn sync_changed(&self) {
+        if let Some(sync) = &self.sync {
+            sync.local_change();
+        }
+    }
+
+    pub(crate) fn sync_status(&self) -> Option<(eninotes_sync::Status, bool)> {
+        self.sync
+            .as_ref()
+            .map(|sync| (sync.status(), sync.is_signed_in()))
+    }
+
+    pub(crate) fn sync_now(&self) {
+        if let Some(sync) = &self.sync {
+            sync.sync_now();
+        }
+    }
+
+    /// Starts signing in; `poll_sign_in` tells how it went.
+    pub(crate) fn sign_in(&mut self, request: &SignIn) -> std::result::Result<(), SignInError> {
+        let Some(server_url) = eninotes_sync::server_url(&request.server_url) else {
+            return Err(SignInError::InsecureUrl);
+        };
+        match self.sync.as_mut() {
+            Some(sync) => {
+                sync.sign_in(&SignIn {
+                    server_url,
+                    ..request.clone()
+                });
+                Ok(())
+            }
+            None => Err(SignInError::Failed(eninotes_sync::Failure::Unexpected)),
+        }
+    }
+
+    /// The outcome of the sign-in that was started, once there is one.
+    pub(crate) fn poll_sign_in(&mut self) -> Option<std::result::Result<(), SignInError>> {
+        self.sync.as_mut()?.poll_sign_in()
+    }
+
+    pub(crate) fn sign_out(&mut self) {
+        if let Some(sync) = self.sync.as_mut() {
+            sync.sign_out();
+        }
+    }
+
+    /// Reads the notebooks and the current board again.
+    fn refresh(&mut self) {
         let notebooks = self.store.notebooks();
         if let Some(notebooks) = self.report(notebooks) {
             self.notebooks = notebooks;
+            // The server's Inbox may have replaced the one that was shown.
+            if !self.notebooks.iter().any(|n| n.id == self.notebook)
+                && let Some(inbox) = self.notebooks.iter().find(|n| n.is_default)
+            {
+                self.notebook = inbox.id;
+                self.undo = None;
+            }
         }
         let counts = self.store.note_counts();
         if let Some(counts) = self.report(counts) {
@@ -289,9 +364,36 @@ impl App {
             self.board = Board::new(notes);
             self.excerpts.clear();
         }
+        self.follow_pulled_edit();
         self.run_search();
         if self.trash.is_some() {
             self.load_trash();
+        }
+    }
+
+    /// The open note was changed by a pull: without unsaved typing it shows
+    /// the new text, comparing against the revision the stored text comes
+    /// from; with some, the text stays and is saved from the revision it
+    /// started from.
+    fn follow_pulled_edit(&mut self) {
+        let Some(editor) = self.editor.as_ref().filter(|e| e.unsaved.is_none()) else {
+            return;
+        };
+        let Ok(rev) = self.store.note_seen_rev(editor.id) else {
+            return;
+        };
+        if rev == editor.rev {
+            return;
+        }
+        let id = editor.id;
+        let Some(note) = self.board.notes().iter().find(|n| n.id == id) else {
+            return;
+        };
+        let (title, body) = (note.title.clone(), note.body.clone());
+        if let Some(editor) = self.editor.as_mut() {
+            editor.title = title;
+            editor.body = body;
+            editor.rev = rev;
         }
     }
 
@@ -371,12 +473,13 @@ impl App {
         self.undo = None;
         let created = self.store.create_note(self.notebook);
         if let Some(note) = self.report(created) {
-            let mut editor = Editor::new(&note);
+            let mut editor = Editor::new(&note, None);
             editor.focus_title = true;
             self.editor = Some(editor);
             self.tab = Tab::Edit;
             *self.counts.entry(self.notebook).or_default() += 1;
             self.board.insert(note);
+            self.sync_changed();
         }
     }
 
@@ -385,7 +488,11 @@ impl App {
         if self.selected() == Some(id) || !self.flush() {
             return;
         }
-        if let Some(editor) = self.note(id).map(Editor::new) {
+        let seen = self.store.note_seen_rev(id);
+        let Some(rev) = self.report(seen) else {
+            return;
+        };
+        if let Some(editor) = self.note(id).map(|note| Editor::new(note, rev)) {
             self.editor = Some(editor);
         }
     }
@@ -407,7 +514,7 @@ impl App {
         };
         let saved = self
             .store
-            .update_note(editor.id, &editor.title, &editor.body);
+            .update_note_from(editor.id, &editor.title, &editor.body, editor.rev);
         let (id, title, body) = (editor.id, editor.title.clone(), editor.body.clone());
         let Some(updated_at) = self.report(saved) else {
             return false;
@@ -420,6 +527,7 @@ impl App {
         if !self.query.is_empty() {
             self.run_search();
         }
+        self.sync_changed();
         true
     }
 
@@ -502,6 +610,7 @@ impl App {
         let created = self.store.create_notebook(name);
         if let Some(notebook) = self.report(created) {
             self.select_notebook(notebook.id);
+            self.sync_changed();
         }
     }
 

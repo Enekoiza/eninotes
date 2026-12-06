@@ -26,6 +26,8 @@ pub struct Editor {
     pub id: Uuid,
     pub title: String,
     pub body: String,
+    /// The revision of the note the text was taken from, if it has one.
+    pub rev: Option<i64>,
     /// When the unsaved changes began and were last added to.
     pub unsaved: Option<(f64, f64)>,
     /// Whether the last insertion did not fit.
@@ -34,11 +36,12 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn new(note: &Note) -> Self {
+    pub fn new(note: &Note, rev: Option<i64>) -> Self {
         Self {
             id: note.id,
             title: note.title.clone(),
             body: note.body.clone(),
+            rev,
             unsaved: None,
             refused: false,
             focus_title: false,

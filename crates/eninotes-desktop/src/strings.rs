@@ -1,11 +1,11 @@
 //! Every user-facing string (es-ES, NFR-13), kept in one place.
-use eninotes_core::note::MAX_TITLE_CHARS;
+use eninotes_sync::Failure;
 use jiff::{Timestamp, tz::TimeZone};
 
 pub const WINDOW_TITLE: &str = "Eninotes";
 pub const DROP_HERE: &str = "Soltar aquí";
 pub const SELECT_A_NOTE: &str = "Selecciona una nota";
-pub const INBOX: &str = "Entrada";
+pub use eninotes_store::text::{INBOX, copy_title};
 pub const NEW_NOTE: &str = "Nueva nota";
 pub const UNTITLED: &str = "Sin título";
 pub const ERROR: &str = "No se ha podido completar la operación";
@@ -84,18 +84,6 @@ pub const PIN: &str = "Fijar";
 pub const UNPIN: &str = "Dejar de fijar";
 pub const PINNED: &str = "Fijada";
 pub const DUPLICATE: &str = "Duplicar";
-const COPY_SUFFIX: &str = " (copia)";
-
-/// The title of a duplicate, kept within the title limit.
-pub fn copy_title(title: &str) -> String {
-    if title.is_empty() {
-        return String::new();
-    }
-    let room = MAX_TITLE_CHARS - COPY_SUFFIX.chars().count();
-    let kept: String = title.chars().take(room).collect();
-    format!("{kept}{COPY_SUFFIX}")
-}
-
 pub const SEARCH: &str = "Buscar";
 pub const ONLY_THIS_NOTEBOOK: &str = "Solo en esta libreta";
 pub const NO_RESULTS: &str = "No hay resultados";
@@ -146,3 +134,49 @@ pub const CAPTURE_BODY_FIELD: &str = "Texto de la captura";
 pub const CAPTURE_HINT: &str = "Se guarda en «Entrada». Ctrl+Intro guarda; Esc descarta.";
 pub const HOTKEY_UNAVAILABLE: &str =
     "No se ha podido registrar el atajo Ctrl+Mayús+Alt+N de la captura rápida";
+
+pub const SYNC_SYNCED: &str = "Sincronizado";
+pub const SYNC_SYNCING: &str = "Sincronizando…";
+pub const SYNC_OFFLINE: &str = "Sin conexión";
+pub const SYNC_SIGNED_OUT: &str = "La sesión ha caducado: vuelve a iniciarla";
+pub const SYNC_NOW: &str = "Sincronizar ahora";
+pub const SIGN_IN: &str = "Iniciar sesión…";
+pub const SIGN_OUT: &str = "Cerrar sesión";
+
+/// Why a sync or a sign-in failed, in words for the user.
+pub fn failure_reason(failure: Failure) -> String {
+    match failure {
+        Failure::Rejected(status) => {
+            format!("el servidor ha rechazado la petición (código {status})")
+        }
+        Failure::Credentials => {
+            "no se ha podido usar el Administrador de credenciales de Windows".to_owned()
+        }
+        Failure::Store => "no se han podido leer o guardar las notas en este equipo".to_owned(),
+        Failure::Unexpected => "ha ocurrido un error inesperado".to_owned(),
+    }
+}
+
+pub fn sync_error(failure: Failure) -> String {
+    format!("Error de sincronización: {}", failure_reason(failure))
+}
+
+pub const SERVER_URL: &str = "Dirección del servidor";
+pub const EMAIL: &str = "Correo electrónico";
+pub const PASSWORD: &str = "Contraseña";
+pub const DEVICE_NAME: &str = "Nombre de este PC";
+pub const SIGN_IN_BUTTON: &str = "Entrar";
+pub const SIGN_IN_REFUSED: &str = "El correo o la contraseña no son correctos";
+pub const SIGN_IN_OFFLINE: &str = "No se puede conectar con el servidor";
+pub const SIGN_IN_INSECURE: &str = "La dirección del servidor debe empezar por https://. Solo se admite http:// para un servidor en este mismo equipo.";
+pub const SIGNING_IN: &str = "Entrando…";
+
+pub const SIGN_IN_REPLACED: &str =
+    "La sesión ha cambiado mientras se iniciaba: vuelve a intentarlo";
+
+pub fn sign_in_failed(failure: Failure) -> String {
+    format!(
+        "No se ha podido iniciar sesión: {}",
+        failure_reason(failure)
+    )
+}

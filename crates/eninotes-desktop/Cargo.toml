@@ -9,6 +9,9 @@ publish = false
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "web_screen_reader", "x11"] }
 egui_commonmark = "0.27.0"
 eninotes-core = { version = "0.1.0", path = "../eninotes-core" }
+eninotes-proto = { version = "0.1.0", path = "../eninotes-proto" }
+eninotes-store = { version = "0.1.0", path = "../eninotes-store" }
+eninotes-sync = { version = "0.1.0", path = "../eninotes-sync" }
 global-hotkey = "0.11.0"
 jiff = "1.1.0"
 rfd = "0.18.0"

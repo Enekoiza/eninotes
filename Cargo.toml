@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/eninotes-core", "crates/eninotes-desktop", "crates/eninotes-proto", "crates/eninotes-server"]
+members = ["crates/eninotes-core", "crates/eninotes-desktop", "crates/eninotes-proto", "crates/eninotes-server", "crates/eninotes-store", "crates/eninotes-sync"]
 
 [workspace.package]
 version = "0.1.0"

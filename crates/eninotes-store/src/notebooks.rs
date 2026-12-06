@@ -8,7 +8,7 @@ use sqlx::{Row, sqlite::SqliteRow};
 use uuid::Uuid;
 
 use super::{Error, Result, Store, parse_id, parse_position};
-use crate::strings;
+use crate::text;
 
 impl Store {
     /// The notebooks that are not in the trash, in sidebar order.
@@ -122,7 +122,7 @@ impl Store {
         };
         let now = self.now();
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             for (id, key) in &keys {
                 sqlx::query("UPDATE notebooks SET position = ?, updated_at = ? WHERE id = ?")
                     .bind(key.to_string())
@@ -142,7 +142,7 @@ impl Store {
     pub fn delete_notebook(&self, id: Uuid) -> Result<()> {
         let now = self.now();
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             let is_default: bool = sqlx::query_scalar(
                 "SELECT is_default FROM notebooks WHERE id = ? AND deleted_at IS NULL",
             )
@@ -199,7 +199,7 @@ impl Store {
                  WHERE NOT EXISTS (SELECT 1 FROM notebooks WHERE is_default = 1)",
             )
             .bind(id)
-            .bind(strings::INBOX)
+            .bind(text::INBOX)
             .bind(position)
             .bind(&now)
             .bind(&now)
