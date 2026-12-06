@@ -5,8 +5,9 @@ mod gate;
 mod tokens;
 
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
-use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
+use axum::{Json, Router, extract::State, http::StatusCode};
 use eninotes_proto::{LoginRequest, RefreshRequest, TokenResponse};
+use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
 pub(crate) use device::Device;
@@ -15,17 +16,33 @@ pub use tokens::Keys;
 
 use crate::{
     AppState, clock,
-    error::{ApiError, ApiJson},
+    error::{ApiError, ApiJson, BadRequest, TooManyRequests, Unauthorized},
     rate_limit,
 };
 
 const MAX_DEVICE_NAME: usize = 100;
 
-pub(crate) fn routes() -> Router<AppState> {
-    rate_limit::limit_logins(Router::new().route("/v1/auth/login", post(login)))
-        .route("/v1/auth/refresh", post(refresh))
+/// The routes and their description. The sign-in route alone is rate limited,
+/// which is why it is built apart.
+pub(crate) fn routes() -> (Router<AppState>, utoipa::openapi::OpenApi) {
+    let (login, mut api) = OpenApiRouter::new()
+        .routes(routes!(login))
+        .split_for_parts();
+    let (refresh, refresh_api) = OpenApiRouter::new()
+        .routes(routes!(refresh))
+        .split_for_parts();
+    api.merge(refresh_api);
+    (rate_limit::limit_logins(login).merge(refresh), api)
 }
 
+/// Signs a device in with the account's email and password.
+#[utoipa::path(
+    post,
+    path = "/v1/auth/login",
+    summary = "Sign in and register this device",
+    request_body = LoginRequest,
+    responses((status = 200, description = "The device's tokens", body = TokenResponse), BadRequest, Unauthorized, TooManyRequests),
+)]
 async fn login(
     State(state): State<AppState>,
     ApiJson(request): ApiJson<LoginRequest>,
@@ -65,6 +82,14 @@ async fn login(
     Ok(Json(tokens))
 }
 
+/// Trades a refresh token for new tokens; each refresh token works once.
+#[utoipa::path(
+    post,
+    path = "/v1/auth/refresh",
+    summary = "Renew the tokens of a device",
+    request_body = RefreshRequest,
+    responses((status = 200, description = "New tokens", body = TokenResponse), BadRequest, Unauthorized),
+)]
 async fn refresh(
     State(state): State<AppState>,
     ApiJson(request): ApiJson<RefreshRequest>,

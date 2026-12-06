@@ -198,3 +198,60 @@ async fn an_account_with_notes_is_deleted_notes_first() {
         assert_eq!(left, 0, "{table}");
     }
 }
+
+#[tokio::test]
+async fn a_note_written_without_its_size_still_gets_one() {
+    let test = migrated().await;
+    bootstrap::ensure_account(&test.pool, Some(&account("account password")))
+        .await
+        .unwrap();
+    let user: String = sqlx::query_scalar("SELECT id FROM users")
+        .fetch_one(&test.pool)
+        .await
+        .unwrap();
+    let device = "00000000-0000-7000-8000-000000000001";
+    sqlx::query(
+        "INSERT INTO notebooks (id, user_id, name, position, created_at, updated_at, rev,
+             updated_by_device, name_rev, name_device, position_rev, position_device,
+             color_rev, color_device, lifecycle_rev, lifecycle_device)
+         VALUES ('nb', ?, 'Inbox', 'a0', 't', 't', 1, ?, 1, ?, 1, ?, 1, ?, 1, ?)",
+    )
+    .bind(&user)
+    .bind(device)
+    .bind(device)
+    .bind(device)
+    .bind(device)
+    .bind(device)
+    .execute(&test.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO notes (id, user_id, notebook_id, title, body, position, created_at,
+             updated_at, rev, updated_by_device, content_rev, content_device, placement_rev,
+             placement_device, flags_rev, flags_device, lifecycle_rev, lifecycle_device)
+         VALUES ('note', ?, 'nb', 'Title', 'Body', 'a0', 't', 't', 2, ?, 2, ?, 2, ?, 2, ?, 2, ?)",
+    )
+    .bind(&user)
+    .bind(device)
+    .bind(device)
+    .bind(device)
+    .bind(device)
+    .bind(device)
+    .execute(&test.pool)
+    .await
+    .unwrap();
+    let size = || async {
+        sqlx::query_scalar::<_, i64>("SELECT text_bytes FROM notes WHERE id = 'note'")
+            .fetch_one(&test.pool)
+            .await
+            .unwrap()
+    };
+
+    assert_eq!(size().await, 9);
+
+    sqlx::query("UPDATE notes SET body = 'Longer body' WHERE id = 'note'")
+        .execute(&test.pool)
+        .await
+        .unwrap();
+    assert_eq!(size().await, 16);
+}

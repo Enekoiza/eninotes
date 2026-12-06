@@ -1,21 +1,33 @@
 //! Listing and revoking devices (FR-SY-07).
 
 use axum::{
-    Json, Router,
+    Json,
     extract::{Path, State},
     http::StatusCode,
-    routing::{delete, get},
 };
 use eninotes_proto::DeviceInfo;
+use utoipa_axum::{router::OpenApiRouter, routes};
 
-use crate::{AppState, auth::Device, error::ApiError};
+use crate::{
+    AppState,
+    auth::Device,
+    error::{ApiError, NotFound, Unauthorized},
+};
 
-pub(crate) fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/v1/devices", get(list))
-        .route("/v1/devices/{id}", delete(revoke))
+pub(crate) fn routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list))
+        .routes(routes!(revoke))
 }
 
+/// Every device of the account, revoked ones included.
+#[utoipa::path(
+    get,
+    path = "/v1/devices",
+    summary = "List the devices",
+    security(("bearer" = [])),
+    responses((status = 200, description = "The devices", body = Vec<DeviceInfo>), Unauthorized),
+)]
 async fn list(
     device: Device,
     State(state): State<AppState>,
@@ -41,6 +53,15 @@ async fn list(
     Ok(Json(devices))
 }
 
+/// A revoked device is refused at its next request (FR-SY-07).
+#[utoipa::path(
+    delete,
+    path = "/v1/devices/{id}",
+    summary = "Revoke a device",
+    security(("bearer" = [])),
+    params(("id" = String, Path, description = "The device to revoke")),
+    responses((status = 204, description = "Revoked"), Unauthorized, NotFound),
+)]
 async fn revoke(
     device: Device,
     State(state): State<AppState>,
