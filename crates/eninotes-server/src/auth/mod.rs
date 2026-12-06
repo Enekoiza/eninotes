@@ -1,6 +1,7 @@
 //! Signing in and rotating tokens (SRS 7.1).
 
 mod device;
+mod gate;
 mod tokens;
 
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
@@ -9,6 +10,7 @@ use eninotes_proto::{LoginRequest, RefreshRequest, TokenResponse};
 use uuid::Uuid;
 
 pub(crate) use device::Device;
+pub(crate) use gate::Gate;
 pub use tokens::Keys;
 
 use crate::{
@@ -40,7 +42,7 @@ async fn login(
             .fetch_one(&state.pool)
             .await?;
     // The password is checked whatever the email, so timing tells nothing about it.
-    let password_matches = verify(request.password, hash).await?;
+    let password_matches = verify(&state.hashing, request.password, hash).await?;
     if !password_matches || !request.email.eq_ignore_ascii_case(&email) {
         return Err(ApiError::unauthorized());
     }
@@ -95,14 +97,13 @@ async fn refresh(
     Ok(Json(tokens))
 }
 
-/// Argon2 is slow on purpose, so it runs off the async threads.
-async fn verify(password: String, hash: String) -> Result<bool, ApiError> {
-    tokio::task::spawn_blocking(move || {
+/// Argon2 is slow on purpose, so it runs off the async threads, a few at a time.
+async fn verify(gate: &Gate, password: String, hash: String) -> Result<bool, ApiError> {
+    gate.run(move || {
         let hash = PasswordHash::new(&hash).map_err(ApiError::internal)?;
         Ok(Argon2::default()
             .verify_password(password.as_bytes(), &hash)
             .is_ok())
     })
-    .await
-    .map_err(ApiError::internal)?
+    .await?
 }

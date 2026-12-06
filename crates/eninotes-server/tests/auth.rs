@@ -149,3 +149,24 @@ async fn sixth_login_in_a_minute_gets_429() {
         .unwrap();
     assert_eq!(elsewhere.status().as_u16(), 401);
 }
+
+#[tokio::test]
+async fn all_addresses_together_share_a_limit() {
+    let app = TestApp::start().await;
+    let wrong = credentials(EMAIL, "wrong", "PC");
+    let attempt = |address: String| {
+        let request = app
+            .client
+            .post(app.url("/v1/auth/login"))
+            .header("x-forwarded-for", address)
+            .json(&wrong);
+        async move { request.send().await.unwrap().status().as_u16() }
+    };
+
+    // Each attempt comes from a different address, so none hits the per-address limit.
+    for n in 0..10 {
+        assert_eq!(attempt(format!("203.0.113.{n}")).await, 401, "attempt {n}");
+    }
+
+    assert_eq!(attempt("203.0.113.100".to_owned()).await, 429);
+}

@@ -1,20 +1,29 @@
 //! Login is limited to 5 attempts, then one more every 12 seconds, per address (SRS 7.1).
+//! Every address together is also limited, so many addresses (an IPv6 block, say)
+//! cannot add up to a brute force on the single account.
 //!
 //! The address is the one the reverse proxy reports in `X-Forwarded-For`, so the
 //! server must only listen where the proxy can reach it.
 
 use std::{sync::Arc, time::Duration};
 
-use axum::{Router, http::StatusCode, response::IntoResponse};
+use axum::{
+    Router,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
 use tower_governor::{
-    GovernorError, GovernorLayer, governor::GovernorConfigBuilder,
-    key_extractor::SmartIpKeyExtractor,
+    GovernorError, GovernorLayer,
+    governor::GovernorConfigBuilder,
+    key_extractor::{GlobalKeyExtractor, SmartIpKeyExtractor},
 };
 
 use crate::error::ApiError;
 
 const BURST: u32 = 5;
 const SECONDS_PER_ATTEMPT: u64 = 12;
+const GLOBAL_BURST: u32 = 10;
+const GLOBAL_SECONDS_PER_ATTEMPT: u64 = 15;
 const CLEANUP: Duration = Duration::from_secs(60);
 
 /// Applies the limit to every route already in `router`.
@@ -38,11 +47,26 @@ where
             limiter.retain_recent();
         }
     });
-    let layer = GovernorLayer::new(config).error_handler(|error| match error {
+    let layer = GovernorLayer::new(config).error_handler(too_many);
+    let everyone = Arc::new(
+        GovernorConfigBuilder::default()
+            .per_second(GLOBAL_SECONDS_PER_ATTEMPT)
+            .burst_size(GLOBAL_BURST)
+            .key_extractor(GlobalKeyExtractor)
+            .finish()
+            .expect("the limits are not zero"),
+    );
+    let everyone = GovernorLayer::new(everyone).error_handler(too_many);
+    // The layer added last runs first: an address over its own limit is turned
+    // away before it can use up the shared one.
+    router.route_layer(everyone).route_layer(layer)
+}
+
+fn too_many(error: GovernorError) -> Response {
+    match error {
         GovernorError::TooManyRequests { .. } => {
             ApiError::new(StatusCode::TOO_MANY_REQUESTS, "Too many login attempts").into_response()
         }
         other => ApiError::internal(other).into_response(),
-    });
-    router.route_layer(layer)
+    }
 }
