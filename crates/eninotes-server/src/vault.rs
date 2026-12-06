@@ -57,7 +57,7 @@ impl fmt::Debug for Client {
 
 impl Client {
     pub fn new(address: &str, token: String) -> Result<Self, Error> {
-        let address = Url::parse(address).map_err(|_| Error::Address)?;
+        let mut address = Url::parse(address).map_err(|_| Error::Address)?;
         let local = matches!(
             address.host_str(),
             Some("127.0.0.1" | "localhost" | "[::1]")
@@ -66,6 +66,11 @@ impl Client {
             "https" => {}
             "http" if local => {}
             _ => return Err(Error::Insecure),
+        }
+        // Without a trailing slash, joining would drop the last segment of a path prefix.
+        if !address.path().ends_with('/') {
+            let path = format!("{}/", address.path());
+            address.set_path(&path);
         }
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)

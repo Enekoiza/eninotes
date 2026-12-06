@@ -53,6 +53,27 @@ async fn reads_secrets_from_kv_v2() {
 }
 
 #[tokio::test]
+async fn keeps_a_path_prefix_in_the_vault_address() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/prefix/v1/secret/data/eninotes/server"))
+        .and(header("X-Vault-Token", TOKEN))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "data": { "data": complete() } })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = Client::new(&format!("{}/prefix", server.uri()), TOKEN.to_owned()).unwrap();
+
+    let secrets = ServerSecrets::load(&client, "secret/eninotes/server")
+        .await
+        .unwrap();
+
+    assert_eq!(secrets.database_url, DATABASE_URL);
+}
+
+#[tokio::test]
 async fn the_account_keys_are_optional() {
     let server = vault_with(json!({
         "database_url": DATABASE_URL,
