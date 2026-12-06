@@ -105,7 +105,7 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
                         change_id: sent.change_id.clone(),
                         entity: sent.entity,
                         id: sent.id.clone(),
-                        // A conflict copy says nothing about the row that lost.
+                        // A conflict copy has no revision: the store fetches the row again.
                         rev: (result.outcome != Outcome::ConflictCopy).then_some(result.rev),
                     })
                 })

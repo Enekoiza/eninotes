@@ -16,8 +16,9 @@ pub struct Settled {
     pub change_id: String,
     pub entity: Entity,
     pub id: String,
-    /// The revision the server stamped on the row, or `None` to leave it
-    /// alone: a conflict copy says nothing about the row that lost.
+    /// `None` for a conflict copy: the server kept another text on the row,
+    /// so the row is marked as coming from the revision the change was sent
+    /// from and is fetched again from there.
     pub rev: Option<i64>,
 }
 
@@ -91,6 +92,21 @@ impl Store {
             let mut tx = self.write_tx().await?;
             for one in settled {
                 let entity = entity_name(one.entity);
+                // A conflict copy leaves the row under the winner's text, which
+                // this device has not seen: the row goes back to the revision
+                // the change was sent from.
+                let base = if one.rev.is_none() {
+                    let base: Option<Option<i64>> = sqlx::query_scalar(
+                        "SELECT base_rev FROM outbox WHERE entity = ? AND entity_id = ?",
+                    )
+                    .bind(entity)
+                    .bind(&one.id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                    Some(base.flatten().unwrap_or(0))
+                } else {
+                    None
+                };
                 let removed = sqlx::query(
                     "DELETE FROM outbox
                      WHERE entity = ? AND entity_id = ? AND change_id = ? AND edited_since_sent = 0",
@@ -101,10 +117,34 @@ impl Store {
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
-                let Some(rev) = one.rev else { continue };
                 let update = match one.entity {
                     Entity::Note => "UPDATE notes SET rev = ? WHERE id = ?",
                     Entity::Notebook => "UPDATE notebooks SET rev = ? WHERE id = ?",
+                };
+                let Some(rev) = one.rev else {
+                    let base = base.unwrap_or(0);
+                    sqlx::query(update)
+                        .bind(base)
+                        .bind(&one.id)
+                        .execute(&mut *tx)
+                        .await?;
+                    let cursor: Option<String> = sqlx::query_scalar(
+                        "SELECT value FROM sync_state WHERE key = 'last_pulled_rev'",
+                    )
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                    if let Some(cursor) = cursor
+                        && cursor.parse::<i64>().map_or(true, |v| v > base)
+                    {
+                        sqlx::query(
+                            "INSERT INTO sync_state (key, value) VALUES ('last_pulled_rev', ?)
+                             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                        )
+                        .bind(base.to_string())
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                    continue;
                 };
                 sqlx::query(update)
                     .bind(rev)

@@ -9,6 +9,14 @@ use uuid::Uuid;
 use super::{Error, Result, Store, parse_id, parse_position};
 use crate::text;
 
+/// Which revision a text being saved started from.
+enum Seen {
+    /// The one the note has now.
+    Current,
+    /// The one the editor reports, if it knows.
+    Rev(Option<i64>),
+}
+
 impl Store {
     /// The notes of a notebook that are not in the trash, in board order.
     pub fn notes(&self, notebook: Uuid) -> Result<Vec<Note>> {
@@ -66,13 +74,16 @@ impl Store {
 
     /// Saves the text of a note and returns its new modification time.
     pub fn update_note(&self, id: Uuid, title: &str, body: &str) -> Result<String> {
-        self.update_note_from(id, title, body, None)
+        self.save_text(id, title, body, Seen::Current)
     }
 
     /// Saves the text of a note that was written from revision `seen_rev` of
     /// it. If a pull moved the note on since, the change is sent from the
     /// revision the text started from, so that the server merges it instead of
-    /// taking it for an edit of the newer text.
+    /// taking it for an edit of the newer text. `None` means the editor cannot
+    /// tell which revision its text came from, so a note already on the server
+    /// is sent from revision 0: a remote edit it never saw becomes a conflict
+    /// copy, while edits this device wrote itself still apply.
     pub fn update_note_from(
         &self,
         id: Uuid,
@@ -80,6 +91,10 @@ impl Store {
         body: &str,
         seen_rev: Option<i64>,
     ) -> Result<String> {
+        self.save_text(id, title, body, Seen::Rev(seen_rev))
+    }
+
+    fn save_text(&self, id: Uuid, title: &str, body: &str, seen: Seen) -> Result<String> {
         check_text(title, body)?;
         let now = self.now();
         self.run(async {
@@ -100,15 +115,18 @@ impl Store {
             .bind(id.to_string())
             .execute(&mut *tx)
             .await?;
-            if let Some(seen) = seen_rev
-                && rev != Some(seen)
-            {
+            let base = match seen {
+                Seen::Rev(Some(seen)) if rev != Some(seen) => Some(seen),
+                Seen::Rev(None) if rev.is_some() => Some(0),
+                _ => None,
+            };
+            if let Some(base) = base {
                 sqlx::query(
                     "UPDATE outbox SET base_rev = MIN(COALESCE(base_rev, ?1), ?1)
                      WHERE entity = 'note' AND entity_id = ?2
                        AND json_extract(fields, '$.create') IS NULL",
                 )
-                .bind(seen)
+                .bind(base)
                 .bind(id.to_string())
                 .execute(&mut *tx)
                 .await?;

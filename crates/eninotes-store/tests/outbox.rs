@@ -280,3 +280,42 @@ fn saving_text_that_started_from_the_current_revision_keeps_it_as_base() {
         .unwrap();
     assert_eq!(pending_for(&test, note.id).base_rev, Some(2));
 }
+
+#[test]
+fn saving_text_from_an_unknown_revision_sends_it_from_revision_zero() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let note = test.store.create_note(inbox).unwrap();
+    test.settle_all();
+    pulled(&test, note.id, inbox, "remota", 2);
+
+    test.store
+        .update_note_from(note.id, "mía", "", None)
+        .unwrap();
+    assert_eq!(pending_for(&test, note.id).base_rev, Some(0));
+}
+
+#[test]
+fn a_new_note_saved_from_an_unknown_revision_stays_a_create() {
+    let test = TestStore::new();
+    let note = test.store.create_note(test.inbox()).unwrap();
+
+    test.store
+        .update_note_from(note.id, "mía", "", None)
+        .unwrap();
+    let change = pending_for(&test, note.id);
+    assert_eq!(change.base_rev, None);
+    assert!(change.created_at.is_some());
+}
+
+#[test]
+fn update_note_still_sends_from_the_current_revision() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let note = test.store.create_note(inbox).unwrap();
+    test.settle_all();
+    pulled(&test, note.id, inbox, "remota", 2);
+
+    test.store.update_note(note.id, "mía", "").unwrap();
+    assert_eq!(pending_for(&test, note.id).base_rev, Some(2));
+}

@@ -69,6 +69,139 @@ fn a_conflict_copy_settles_the_change_but_leaves_the_revision_alone() {
         .unwrap();
     assert_eq!(rev_of_note(&test, note.id), Some(1));
     assert!(test.store.pending_changes(200).unwrap().is_empty());
+    assert_eq!(test.store.sync_value("last_pulled_rev").unwrap(), None);
+}
+
+fn pulled(test: &TestStore, note: uuid::Uuid, notebook: uuid::Uuid, title: &str, rev: i64) {
+    const WHEN: &str = "2026-12-05T11:00:00.000Z";
+    let row = eninotes_proto::NoteRow {
+        id: note.to_string(),
+        notebook_id: notebook.to_string(),
+        title: title.into(),
+        body: String::new(),
+        position: "80".into(),
+        pinned: false,
+        created_at: WHEN.into(),
+        updated_at: WHEN.into(),
+        deleted_at: None,
+        rev,
+    };
+    test.store
+        .apply_pull(&eninotes_proto::PullResponse {
+            notebooks: Vec::new(),
+            notes: vec![row],
+            next_since: rev,
+            has_more: false,
+        })
+        .unwrap();
+}
+
+/// A note settled at revision 1, pulled again as "remota" at revision 7, then
+/// saved from revision 1: the change the server answers with a conflict copy.
+fn conflicted(test: &TestStore) -> uuid::Uuid {
+    let note = test.store.create_note(test.inbox()).unwrap();
+    test.settle_all();
+    pulled(test, note.id, test.inbox(), "remota", 7);
+    test.store
+        .update_note_from(note.id, "mía", "", Some(1))
+        .unwrap();
+    note.id
+}
+
+fn settle_as_conflict_copy(test: &TestStore, id: uuid::Uuid) {
+    let sent = test.store.pending_changes(200).unwrap();
+    test.store
+        .settle_pushed(&[Settled {
+            change_id: sent[0].change_id.clone(),
+            entity: Entity::Note,
+            id: id.to_string(),
+            rev: None,
+        }])
+        .unwrap();
+}
+
+#[test]
+fn a_conflict_copy_brings_the_original_back_from_the_revision_the_change_came_from() {
+    let test = TestStore::new();
+    let id = conflicted(&test);
+    settle_as_conflict_copy(&test, id);
+    assert_eq!(
+        test.store.sync_value("last_pulled_rev").unwrap().as_deref(),
+        Some("1")
+    );
+    assert_eq!(rev_of_note(&test, id), Some(1));
+    assert!(test.store.pending_changes(200).unwrap().is_empty());
+}
+
+#[test]
+fn a_conflict_copy_never_moves_the_pull_cursor_forward() {
+    let test = TestStore::new();
+    let id = conflicted(&test);
+    test.store.set_sync_value("last_pulled_rev", "0").unwrap();
+    settle_as_conflict_copy(&test, id);
+    assert_eq!(
+        test.store.sync_value("last_pulled_rev").unwrap().as_deref(),
+        Some("0")
+    );
+}
+
+#[test]
+fn the_original_pulled_again_after_a_conflict_replaces_the_losing_text() {
+    let test = TestStore::new();
+    let id = conflicted(&test);
+    settle_as_conflict_copy(&test, id);
+    pulled(&test, id, test.inbox(), "remota", 7);
+    let notes = test.store.notes(test.inbox()).unwrap();
+    let note = notes.iter().find(|n| n.id == id).unwrap();
+    assert_eq!(note.title, "remota");
+    assert_eq!(rev_of_note(&test, id), Some(7));
+}
+
+#[test]
+fn the_seen_revision_of_unsent_text_is_the_one_it_came_from() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let note = test.store.create_note(inbox).unwrap();
+    // Never sent: no revision yet.
+    assert_eq!(test.store.note_seen_rev(note.id).unwrap(), None);
+    test.settle_all();
+    assert_eq!(test.store.note_seen_rev(note.id).unwrap(), Some(1));
+
+    pulled(&test, note.id, inbox, "remota", 2);
+    assert_eq!(test.store.note_seen_rev(note.id).unwrap(), Some(2));
+
+    test.store
+        .update_note_from(note.id, "mía", "", Some(1))
+        .unwrap();
+    assert_eq!(test.store.note_seen_rev(note.id).unwrap(), Some(1));
+    assert_eq!(test.store.note_rev(note.id).unwrap(), Some(2));
+}
+
+#[test]
+fn the_seen_revision_follows_the_revision_while_only_placement_or_pin_is_pending() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let note = test.store.create_note(inbox).unwrap();
+    test.settle_all();
+    pulled(&test, note.id, inbox, "remota", 2);
+    test.store.set_pinned(note.id, true).unwrap();
+    assert_eq!(test.store.pending_changes(200).unwrap().len(), 1);
+    assert_eq!(
+        test.store.note_seen_rev(note.id).unwrap(),
+        test.store.note_rev(note.id).unwrap()
+    );
+}
+
+#[test]
+fn a_reopened_note_after_a_conflict_saves_from_the_base() {
+    let test = TestStore::new();
+    let id = conflicted(&test);
+    settle_as_conflict_copy(&test, id);
+    let seen = test.store.note_seen_rev(id).unwrap();
+    test.store.update_note_from(id, "otra", "", seen).unwrap();
+    let pending = test.store.pending_changes(200).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].base_rev, Some(1));
 }
 
 #[test]

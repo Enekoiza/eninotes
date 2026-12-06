@@ -215,3 +215,111 @@ fn a_note_moved_on_one_and_edited_on_the_other_keeps_both() {
     assert_eq!(moved.len(), 1);
     assert_eq!(moved[0].title, "a editada");
 }
+
+fn titles(pc: &Pc) -> Vec<String> {
+    pc.everything()
+        .into_iter()
+        .flat_map(|(_, notes)| notes.into_iter().map(|n| n.0))
+        .collect()
+}
+
+#[test]
+fn a_stale_save_after_a_pull_keeps_the_winner_on_the_original_and_converges() {
+    let (_runtime, app) = start();
+    let (mut one, mut two) = two_pcs(&app);
+
+    // PC two has the note open, from the revision it holds now.
+    let a_two = two.note("a");
+    let seen = two.store.note_rev(a_two).unwrap();
+
+    one.store
+        .update_note(one.note("a"), "a", "versión de uno")
+        .unwrap();
+    one.sync();
+    two.sync(); // the pull moves the note on while the text is still open
+    two.store
+        .update_note_from(a_two, "a", "versión de dos", seen)
+        .unwrap();
+    two.sync();
+    converge(&mut one, &mut two);
+
+    assert_eq!(one.everything(), two.everything());
+    let inbox = one.store.notes(one.inbox()).unwrap();
+    let original = inbox.iter().find(|n| n.title == "a").unwrap();
+    assert_eq!(original.body, "versión de uno");
+    let copies: Vec<_> = inbox
+        .iter()
+        .filter(|n| n.title.starts_with("a (conflicto, dos"))
+        .collect();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].body, "versión de dos");
+    assert_eq!(inbox.len(), 4);
+
+    // A further edit as the editor does after reloading the winning text.
+    let seen = two.store.note_seen_rev(a_two).unwrap();
+    let body = two
+        .store
+        .notes(two.inbox())
+        .unwrap()
+        .into_iter()
+        .find(|n| n.id == a_two)
+        .unwrap()
+        .body;
+    two.store
+        .update_note_from(a_two, "a", &format!("{body} y de dos"), seen)
+        .unwrap();
+    converge(&mut one, &mut two);
+
+    assert_eq!(one.everything(), two.everything());
+    let inbox = one.store.notes(one.inbox()).unwrap();
+    let original = inbox.iter().find(|n| n.title == "a").unwrap();
+    assert_eq!(original.body, "versión de uno y de dos");
+    assert_eq!(inbox.len(), 4, "no new copy");
+}
+
+#[test]
+fn a_note_saved_without_a_known_revision_does_not_overwrite_a_remote_edit() {
+    let (_runtime, app) = start();
+    let (mut one, mut two) = two_pcs(&app);
+
+    let n = two.store.create_note(two.inbox()).unwrap();
+    two.store.update_note(n.id, "n", "de partida").unwrap();
+    two.sync();
+    one.sync();
+    one.store.update_note(one.note("n"), "n", "de uno").unwrap();
+    one.sync();
+    two.sync();
+
+    two.store
+        .update_note_from(n.id, "n", "de dos", None)
+        .unwrap();
+    converge(&mut one, &mut two);
+
+    assert_eq!(one.everything(), two.everything());
+    let inbox = one.store.notes(one.inbox()).unwrap();
+    let original = inbox.iter().find(|x| x.title == "n").unwrap();
+    assert_eq!(original.body, "de uno");
+    let copy = inbox
+        .iter()
+        .find(|x| x.title.starts_with("n (conflicto"))
+        .expect("a conflict copy");
+    assert_eq!(copy.body, "de dos");
+}
+
+#[test]
+fn an_unknown_revision_does_not_copy_an_edit_of_this_devices_own_text() {
+    let (_runtime, app) = start();
+    let (mut one, mut two) = two_pcs(&app);
+
+    let m = two.store.create_note(two.inbox()).unwrap();
+    two.store.update_note(m.id, "m", "uno").unwrap();
+    two.sync();
+    two.store.update_note_from(m.id, "m", "dos", None).unwrap();
+    two.sync();
+    converge(&mut one, &mut two);
+
+    assert_eq!(one.everything(), two.everything());
+    for pc in [&one, &two] {
+        assert!(titles(pc).iter().all(|t| !t.contains("(conflicto")));
+    }
+}

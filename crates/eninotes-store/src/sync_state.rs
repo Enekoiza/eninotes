@@ -51,6 +51,27 @@ impl Store {
             Ok(rev)
         })
     }
+
+    /// The revision the local text of a note comes from: while a text change
+    /// or a create waits to be sent, the revision it is sent from; otherwise
+    /// the one the server gave.
+    pub fn note_seen_rev(&self, id: Uuid) -> Result<Option<i64>> {
+        self.run(async {
+            let rev = sqlx::query_scalar(
+                "SELECT CASE WHEN o.entity_id IS NOT NULL THEN o.base_rev ELSE n.rev END
+                 FROM notes n
+                 LEFT JOIN outbox o ON o.entity = 'note' AND o.entity_id = n.id
+                   AND (json_extract(o.fields, '$.content') IS NOT NULL
+                        OR json_extract(o.fields, '$.create') IS NOT NULL)
+                 WHERE n.id = ?",
+            )
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(super::Error::NotFound)?;
+            Ok(rev)
+        })
+    }
 }
 
 /// Notes the server did not send in a resync and that still have a revision.

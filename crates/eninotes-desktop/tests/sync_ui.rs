@@ -373,6 +373,167 @@ fn typed_text_saved_after_a_pull_keeps_the_seen_revision_as_base() {
     assert_eq!(mine.base_rev, Some(1));
 }
 
+/// The change waiting for a note, as the sync would take it.
+fn pending_of(store: &Store, id: uuid::Uuid) -> Option<eninotes_proto::Change> {
+    store
+        .pending_changes(200)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == id.to_string())
+}
+
+/// The server answered the pending change of a note with a conflict copy.
+fn settle_as_conflict_copy(store: &Store, id: uuid::Uuid) {
+    let change = pending_of(store, id).expect("a change to settle");
+    store
+        .settle_pushed(&[Settled {
+            change_id: change.change_id,
+            entity: change.entity,
+            id: id.to_string(),
+            rev: None,
+        }])
+        .unwrap();
+}
+
+#[test]
+fn an_open_note_follows_the_winning_text_once_its_stale_save_became_a_conflict_copy() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let note = test.note(inbox, "local", "cuerpo");
+    let other = Store::open(&test.dir.path().join("eninotes.db")).unwrap();
+    settle_all(&other);
+    let fake = Fake::signed_in(Status::Synced);
+    let mut ui = app_on(test, &fake);
+    ui.get_by_label("local").click();
+    ui.run();
+
+    ui.get_by_label(strings::BODY_FIELD).focus();
+    ui.step();
+    ui.get_by_label(strings::BODY_FIELD).type_text("tecleado");
+    ui.step();
+
+    // A pull brings another text while the typing is still unsaved.
+    other
+        .apply_pull(&pull_of(
+            Vec::new(),
+            vec![note_row(note, inbox, "remota", 2)],
+            2,
+        ))
+        .unwrap();
+    fake.with(|s| s.updates = true);
+    ui.step();
+
+    for _ in 0..4 {
+        ui.step();
+    }
+    assert_eq!(pending_of(&other, note).unwrap().base_rev, Some(1));
+
+    // A refresh with nothing unsaved must not take the winner's revision.
+    fake.with(|s| s.updates = true);
+    ui.step();
+
+    settle_as_conflict_copy(&other, note);
+    other
+        .apply_pull(&pull_of(
+            Vec::new(),
+            vec![note_row(note, inbox, "remota", 2)],
+            2,
+        ))
+        .unwrap();
+    fake.with(|s| s.updates = true);
+    ui.run();
+
+    assert_eq!(open_title(&ui).as_deref(), Some("remota"));
+}
+
+#[test]
+fn typing_through_a_pulled_conflict_never_saves_over_the_winning_text() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let note = test.note(inbox, "local", "cuerpo");
+    let other = Store::open(&test.dir.path().join("eninotes.db")).unwrap();
+    settle_all(&other);
+    let fake = Fake::signed_in(Status::Synced);
+    let mut ui = app_on(test, &fake);
+    ui.get_by_label("local").click();
+    ui.run();
+
+    ui.get_by_label(strings::BODY_FIELD).focus();
+    ui.step();
+    ui.get_by_label(strings::BODY_FIELD).type_text("tecleado");
+    ui.step();
+
+    other
+        .apply_pull(&pull_of(
+            Vec::new(),
+            vec![note_row(note, inbox, "remota", 2)],
+            2,
+        ))
+        .unwrap();
+    fake.with(|s| s.updates = true);
+    ui.get_by_label(strings::BODY_FIELD).type_text("más");
+    ui.step();
+
+    for _ in 0..4 {
+        ui.step();
+    }
+    assert_eq!(pending_of(&other, note).unwrap().base_rev, Some(1));
+
+    ui.get_by_label(strings::BODY_FIELD).type_text("más");
+    ui.step();
+    fake.with(|s| s.updates = true);
+    ui.get_by_label(strings::BODY_FIELD).type_text("más");
+    ui.step();
+
+    settle_as_conflict_copy(&other, note);
+    other
+        .apply_pull(&pull_of(
+            Vec::new(),
+            vec![note_row(note, inbox, "remota", 2)],
+            2,
+        ))
+        .unwrap();
+    fake.with(|s| s.updates = true);
+    ui.get_by_label(strings::BODY_FIELD).type_text("más");
+    ui.step();
+
+    for _ in 0..4 {
+        ui.step();
+    }
+    let pending = pending_of(&other, note).expect("the typed text was saved");
+    assert_eq!(pending.base_rev, Some(1));
+}
+
+#[test]
+fn a_new_notes_text_saved_after_a_pull_is_sent_from_revision_zero() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let other = Store::open(&test.dir.path().join("eninotes.db")).unwrap();
+    let fake = Fake::signed_in(Status::Synced);
+    let mut ui = app_on(test, &fake);
+    ui.get_by_label(strings::NEW_NOTE).click();
+    ui.run();
+    ui.get_by_label(strings::TITLE_FIELD).type_text("nueva");
+    ui.step();
+    let id = ui.state().selected().expect("the new note is open");
+
+    settle_all(&other);
+    other
+        .apply_pull(&pull_of(
+            Vec::new(),
+            vec![note_row(id, inbox, "remota", 2)],
+            2,
+        ))
+        .unwrap();
+    fake.with(|s| s.updates = true);
+    ui.step();
+
+    for _ in 0..4 {
+        ui.step();
+    }
+    assert_eq!(pending_of(&other, id).unwrap().base_rev, Some(0));
+}
+
 #[test]
 fn when_the_servers_inbox_replaces_the_local_one_the_board_follows() {
     let test = TestStore::new();

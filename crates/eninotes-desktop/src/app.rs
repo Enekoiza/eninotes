@@ -372,13 +372,14 @@ impl App {
     }
 
     /// The open note was changed by a pull: without unsaved typing it shows
-    /// the new text; with some, the text stays and is saved from the revision
-    /// it started from.
+    /// the new text, comparing against the revision the stored text comes
+    /// from; with some, the text stays and is saved from the revision it
+    /// started from.
     fn follow_pulled_edit(&mut self) {
         let Some(editor) = self.editor.as_ref().filter(|e| e.unsaved.is_none()) else {
             return;
         };
-        let Ok(rev) = self.store.note_rev(editor.id) else {
+        let Ok(rev) = self.store.note_seen_rev(editor.id) else {
             return;
         };
         if rev == editor.rev {
@@ -487,7 +488,7 @@ impl App {
         if self.selected() == Some(id) || !self.flush() {
             return;
         }
-        let rev = self.store.note_rev(id).ok().flatten();
+        let rev = self.store.note_seen_rev(id).ok().flatten();
         if let Some(editor) = self.note(id).map(|note| Editor::new(note, rev)) {
             self.editor = Some(editor);
         }
