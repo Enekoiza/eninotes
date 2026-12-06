@@ -1,0 +1,16 @@
+[package]
+name = "eninotes-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+eninotes-core = { version = "0.1.0", path = "../eninotes-core" }
+jiff = "1.1.0"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+tokio = { version = "1.54.1", features = ["rt"] }
+uuid = "1.29.3"
+
+[dev-dependencies]
+tempfile = "3.27.0"

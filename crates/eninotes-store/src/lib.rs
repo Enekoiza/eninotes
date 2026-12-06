@@ -6,6 +6,7 @@ mod notebooks;
 mod notes;
 mod search;
 mod settings;
+pub mod text;
 mod trash;
 
 use std::{path::Path, str::FromStr};

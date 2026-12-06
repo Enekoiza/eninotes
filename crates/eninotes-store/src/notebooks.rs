@@ -8,7 +8,7 @@ use sqlx::{Row, sqlite::SqliteRow};
 use uuid::Uuid;
 
 use super::{Error, Result, Store, parse_id, parse_position};
-use crate::strings;
+use crate::text;
 
 impl Store {
     /// The notebooks that are not in the trash, in sidebar order.
@@ -199,7 +199,7 @@ impl Store {
                  WHERE NOT EXISTS (SELECT 1 FROM notebooks WHERE is_default = 1)",
             )
             .bind(id)
-            .bind(strings::INBOX)
+            .bind(text::INBOX)
             .bind(position)
             .bind(&now)
             .bind(&now)

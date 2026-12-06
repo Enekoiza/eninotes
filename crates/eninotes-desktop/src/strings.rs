@@ -1,11 +1,10 @@
 //! Every user-facing string (es-ES, NFR-13), kept in one place.
-use eninotes_core::note::MAX_TITLE_CHARS;
 use jiff::{Timestamp, tz::TimeZone};
 
 pub const WINDOW_TITLE: &str = "Eninotes";
 pub const DROP_HERE: &str = "Soltar aquí";
 pub const SELECT_A_NOTE: &str = "Selecciona una nota";
-pub const INBOX: &str = "Entrada";
+pub use eninotes_store::text::{INBOX, copy_title};
 pub const NEW_NOTE: &str = "Nueva nota";
 pub const UNTITLED: &str = "Sin título";
 pub const ERROR: &str = "No se ha podido completar la operación";
@@ -84,18 +83,6 @@ pub const PIN: &str = "Fijar";
 pub const UNPIN: &str = "Dejar de fijar";
 pub const PINNED: &str = "Fijada";
 pub const DUPLICATE: &str = "Duplicar";
-const COPY_SUFFIX: &str = " (copia)";
-
-/// The title of a duplicate, kept within the title limit.
-pub fn copy_title(title: &str) -> String {
-    if title.is_empty() {
-        return String::new();
-    }
-    let room = MAX_TITLE_CHARS - COPY_SUFFIX.chars().count();
-    let kept: String = title.chars().take(room).collect();
-    format!("{kept}{COPY_SUFFIX}")
-}
-
 pub const SEARCH: &str = "Buscar";
 pub const ONLY_THIS_NOTEBOOK: &str = "Solo en esta libreta";
 pub const NO_RESULTS: &str = "No hay resultados";
