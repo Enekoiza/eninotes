@@ -36,6 +36,8 @@ pub struct SignInForm {
     device_name: String,
     /// Why the last attempt failed.
     error: Option<String>,
+    /// An attempt is going on in the background.
+    waiting: bool,
     focus: bool,
 }
 
@@ -94,23 +96,40 @@ pub fn show(app: &mut App, ctx: &Context) {
     let Some(mut dialog) = app.dialog.take() else {
         return;
     };
+    if let Dialog::SignIn(form) = &mut dialog
+        && form.waiting
+    {
+        match app.poll_sign_in() {
+            Some(Ok(())) => {
+                // Signed in: the dialog is done.
+                ctx.request_repaint();
+                return;
+            }
+            Some(Err(error)) => {
+                form.waiting = false;
+                form.error = Some(sign_in_message(error));
+            }
+            None => {}
+        }
+    }
+    let waiting = matches!(&dialog, Dialog::SignIn(form) if form.waiting);
     let modal = Modal::new(Id::unique("dialog")).show(ctx, |ui| match &mut dialog {
         Dialog::Name { name, focus, .. } => name_field(ui, name, focus),
         Dialog::DeleteNotebook { name, .. } => {
             ui.label(strings::confirm_delete_notebook(name));
-            buttons(ui, strings::CONFIRM_DELETE, true)
+            buttons(ui, strings::CONFIRM_DELETE, true, true)
         }
         Dialog::EmptyTrash => {
             ui.label(strings::CONFIRM_EMPTY_TRASH);
-            buttons(ui, strings::DELETE_FOR_GOOD, true)
+            buttons(ui, strings::DELETE_FOR_GOOD, true, true)
         }
         Dialog::CloseUnsaved => {
             ui.label(strings::CLOSE_UNSAVED);
-            buttons(ui, strings::CLOSE_ANYWAY, true)
+            buttons(ui, strings::CLOSE_ANYWAY, true, true)
         }
         Dialog::SignIn(form) => sign_in_form(ui, form),
     });
-    let answer = if modal.should_close() {
+    let answer = if modal.should_close() && !waiting {
         Answer::Cancelled
     } else {
         modal.inner
@@ -131,16 +150,13 @@ pub fn show(app: &mut App, ctx: &Context) {
                     device_name: form.device_name.clone(),
                 };
                 match app.sign_in(&request) {
-                    Ok(()) => {}
-                    Err(error) => {
-                        form.error = Some(match error {
-                            SignInError::Rejected => strings::SIGN_IN_REFUSED.to_owned(),
-                            SignInError::Offline => strings::SIGN_IN_OFFLINE.to_owned(),
-                            SignInError::Other(reason) => strings::sign_in_failed(&reason),
-                        });
-                        app.dialog = Some(Dialog::SignIn(form));
+                    Ok(()) => {
+                        form.waiting = true;
+                        form.error = None;
                     }
+                    Err(error) => form.error = Some(sign_in_message(error)),
                 }
+                app.dialog = Some(Dialog::SignIn(form));
             }
             Dialog::Name { id: None, name, .. } => app.create_notebook(&name),
             Dialog::Name {
@@ -153,6 +169,15 @@ pub fn show(app: &mut App, ctx: &Context) {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
         },
+    }
+}
+
+fn sign_in_message(error: SignInError) -> String {
+    match error {
+        SignInError::Rejected => strings::SIGN_IN_REFUSED.to_owned(),
+        SignInError::Offline => strings::SIGN_IN_OFFLINE.to_owned(),
+        SignInError::InsecureUrl => strings::SIGN_IN_INSECURE.to_owned(),
+        SignInError::Other(reason) => strings::sign_in_failed(&reason),
     }
 }
 
@@ -182,8 +207,13 @@ fn sign_in_form(ui: &mut Ui, form: &mut SignInForm) -> Answer {
     if let Some(error) = &form.error {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
-    let complete = form.complete();
-    match buttons(ui, strings::SIGN_IN_BUTTON, complete) {
+    let complete = form.complete() && !form.waiting;
+    let label = if form.waiting {
+        strings::SIGNING_IN
+    } else {
+        strings::SIGN_IN_BUTTON
+    };
+    match buttons(ui, label, complete, !form.waiting) {
         Answer::Waiting if entered && complete => Answer::Confirmed,
         answer => answer,
     }
@@ -202,20 +232,23 @@ fn name_field(ui: &mut Ui, name: &mut String, focus: &mut bool) -> Answer {
     }
     let valid = validate_name(name).is_ok();
     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-    match buttons(ui, strings::SAVE, valid) {
+    match buttons(ui, strings::SAVE, valid, true) {
         Answer::Waiting if entered && valid => Answer::Confirmed,
         answer => answer,
     }
 }
 
-fn buttons(ui: &mut Ui, confirm: &str, enabled: bool) -> Answer {
+fn buttons(ui: &mut Ui, confirm: &str, enabled: bool, cancellable: bool) -> Answer {
     ui.horizontal(|ui| {
         if ui
             .add_enabled(enabled, eframe::egui::Button::new(confirm))
             .clicked()
         {
             Answer::Confirmed
-        } else if ui.button(strings::CANCEL).clicked() {
+        } else if ui
+            .add_enabled(cancellable, eframe::egui::Button::new(strings::CANCEL))
+            .clicked()
+        {
             Answer::Cancelled
         } else {
             Answer::Waiting

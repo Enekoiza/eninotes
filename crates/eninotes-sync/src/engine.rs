@@ -126,7 +126,13 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
             Some(text) => text.parse().unwrap_or(0),
             None => 0,
         };
-        let mut resync = false;
+        // A resync cut short starts again: the rows seen so far are forgotten
+        // with the process, and what was not seen would be taken as purged.
+        let mut resync = store.resync_pending()?;
+        if resync {
+            since = 0;
+            summary.resynced = true;
+        }
         let mut seen = Seen::default();
         loop {
             let page = match self.with_token(|api, token| api.pull(token, since, PULL_PAGE, resync))
@@ -134,6 +140,7 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
                 Ok(page) => page,
                 // Pending changes went out before this pull, so nothing is lost.
                 Err(Error::Gone) if !resync => {
+                    store.begin_resync()?;
                     resync = true;
                     summary.resynced = true;
                     since = 0;

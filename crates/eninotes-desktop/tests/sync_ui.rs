@@ -8,7 +8,7 @@ use common::{
 };
 use egui_kittest::kittest::{NodeT, Queryable};
 use eninotes_desktop::{
-    store::Store,
+    store::{Settled, Store},
     strings,
     sync::{SignIn, SignInError, SyncService},
 };
@@ -22,6 +22,10 @@ struct Shared {
     local_changes: usize,
     sign_ins: Vec<SignIn>,
     sign_in_error: Option<fn() -> SignInError>,
+    /// The outcome of the attempt that was started, until it is polled.
+    pending: Option<Result<(), SignInError>>,
+    /// While set, the attempt is still going.
+    hold: bool,
     signed_out: usize,
     updates: bool,
 }
@@ -58,16 +62,25 @@ impl SyncService for Fake {
     fn local_change(&self) {
         self.with(|s| s.local_changes += 1);
     }
-    fn sign_in(&mut self, request: &SignIn) -> Result<(), SignInError> {
+    fn sign_in(&mut self, request: &SignIn) {
         self.with(|s| {
             s.sign_ins.push(request.clone());
-            match s.sign_in_error {
+            s.pending = Some(match s.sign_in_error {
                 Some(error) => Err(error()),
-                None => {
-                    s.signed_in = true;
-                    Ok(())
-                }
+                None => Ok(()),
+            });
+        });
+    }
+    fn poll_sign_in(&mut self) -> Option<Result<(), SignInError>> {
+        self.with(|s| {
+            if s.hold {
+                return None;
             }
+            let outcome = s.pending.take();
+            if matches!(outcome, Some(Ok(()))) {
+                s.signed_in = true;
+            }
+            outcome
         })
     }
     fn sign_out(&mut self) {
@@ -82,10 +95,12 @@ impl SyncService for Fake {
 }
 
 fn app_with(fake: &Fake) -> UiTest {
+    app_on(TestStore::new(), fake)
+}
+
+fn app_on(test: TestStore, fake: &Fake) -> UiTest {
     let service = fake.clone();
-    start_with(TestStore::new(), move |app| {
-        app.with_sync(Box::new(service))
-    })
+    start_with(test, move |app| app.with_sync(Box::new(service)))
 }
 
 /// The text box under a label: the label itself is shown above it.
@@ -234,4 +249,206 @@ fn what_a_round_brings_appears_without_telling_the_sync_about_it() {
 
     assert!(ui.query_by_label_contains("Llegó por sync").is_some());
     assert_eq!(fake.with(|s| s.local_changes), before);
+}
+
+/// As if the server had accepted everything queued, as revision 1.
+fn settle_all(store: &Store) {
+    let settled: Vec<_> = store
+        .pending_changes(200)
+        .unwrap()
+        .iter()
+        .map(|c| Settled {
+            change_id: c.change_id.clone(),
+            entity: c.entity,
+            id: c.id.clone(),
+            rev: Some(1),
+        })
+        .collect();
+    store.settle_pushed(&settled).unwrap();
+}
+
+const WHEN: &str = "2026-12-05T11:00:00.000Z";
+
+fn pull_of(
+    notebooks: Vec<eninotes_proto::NotebookRow>,
+    notes: Vec<eninotes_proto::NoteRow>,
+    rev: i64,
+) -> eninotes_proto::PullResponse {
+    eninotes_proto::PullResponse {
+        notebooks,
+        notes,
+        next_since: rev,
+        has_more: false,
+    }
+}
+
+fn note_row(
+    id: uuid::Uuid,
+    notebook: uuid::Uuid,
+    title: &str,
+    rev: i64,
+) -> eninotes_proto::NoteRow {
+    eninotes_proto::NoteRow {
+        id: id.to_string(),
+        notebook_id: notebook.to_string(),
+        title: title.into(),
+        body: "cuerpo".into(),
+        position: "80".into(),
+        pinned: false,
+        created_at: WHEN.into(),
+        updated_at: WHEN.into(),
+        deleted_at: None,
+        rev,
+    }
+}
+
+fn open_title(ui: &UiTest) -> Option<String> {
+    ui.get_by_label(strings::TITLE_FIELD)
+        .accesskit_node()
+        .value()
+        .map(|v| v.to_owned())
+}
+
+#[test]
+fn a_pulled_edit_replaces_the_open_note_without_unsaved_changes() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let note = test.note(inbox, "local", "cuerpo");
+    let other = Store::open(&test.dir.path().join("eninotes.db")).unwrap();
+    settle_all(&other);
+    let fake = Fake::signed_in(Status::Synced);
+    let mut ui = app_on(test, &fake);
+    ui.get_by_label("local").click();
+    ui.run();
+    assert_eq!(open_title(&ui).as_deref(), Some("local"));
+
+    other
+        .apply_pull(&pull_of(
+            Vec::new(),
+            vec![note_row(note, inbox, "remota", 2)],
+            2,
+        ))
+        .unwrap();
+    fake.with(|s| s.updates = true);
+    ui.run();
+
+    assert_eq!(open_title(&ui).as_deref(), Some("remota"));
+}
+
+#[test]
+fn typed_text_saved_after_a_pull_keeps_the_seen_revision_as_base() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let note = test.note(inbox, "local", "");
+    let other = Store::open(&test.dir.path().join("eninotes.db")).unwrap();
+    settle_all(&other);
+    let fake = Fake::signed_in(Status::Synced);
+    let mut ui = app_on(test, &fake);
+    ui.get_by_label("local").click();
+    ui.run();
+
+    ui.get_by_label(strings::BODY_FIELD).focus();
+    ui.step();
+    ui.get_by_label(strings::BODY_FIELD).type_text("tecleado");
+    ui.step();
+    assert!(other.pending_changes(200).unwrap().is_empty());
+
+    other
+        .apply_pull(&pull_of(
+            Vec::new(),
+            vec![note_row(note, inbox, "remota", 2)],
+            2,
+        ))
+        .unwrap();
+    fake.with(|s| s.updates = true);
+    ui.step();
+    ui.get_by_label(strings::NEW_NOTE).click();
+    ui.run();
+
+    let pending = other.pending_changes(200).unwrap();
+    let mine = pending
+        .iter()
+        .find(|c| c.id == note.to_string())
+        .expect("the typed text was saved");
+    assert_eq!(mine.base_rev, Some(1));
+}
+
+#[test]
+fn when_the_servers_inbox_replaces_the_local_one_the_board_follows() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    test.note(inbox, "previa", "");
+    let other = Store::open(&test.dir.path().join("eninotes.db")).unwrap();
+    let fake = Fake::signed_in(Status::Synced);
+    let mut ui = app_on(test, &fake);
+
+    let server_inbox = uuid::Uuid::now_v7();
+    let book = eninotes_proto::NotebookRow {
+        id: server_inbox.to_string(),
+        name: "Entrada".into(),
+        position: "80".into(),
+        color: None,
+        is_default: true,
+        created_at: WHEN.into(),
+        updated_at: WHEN.into(),
+        deleted_at: None,
+        rev: 1,
+    };
+    other
+        .apply_pull(&pull_of(vec![book], Vec::new(), 1))
+        .unwrap();
+    fake.with(|s| s.updates = true);
+    ui.run();
+    assert!(ui.query_by_label_contains("previa").is_some());
+
+    ui.get_by_label(strings::NEW_NOTE).click();
+    ui.run();
+    assert!(ui.query_by_label_contains(strings::ERROR).is_none());
+    assert_eq!(ui.state().board().notes().len(), 2);
+}
+
+#[test]
+fn an_http_address_is_refused_before_contacting_the_server() {
+    let fake = Fake::default();
+    let mut ui = app_with(&fake);
+    ui.get_by_label(strings::SIGN_IN).click();
+    ui.run();
+    type_into(&mut ui, strings::SERVER_URL, "http://notas.example.com");
+    type_into(&mut ui, strings::EMAIL, "yo@example.com");
+    type_into(&mut ui, strings::PASSWORD, "secreto");
+    type_into(&mut ui, strings::DEVICE_NAME, "Portátil");
+    ui.get_by_label(strings::SIGN_IN_BUTTON).click();
+    ui.run();
+
+    assert!(ui.query_by_label(strings::SIGN_IN_INSECURE).is_some());
+    assert!(fake.with(|s| s.sign_ins.is_empty()));
+}
+
+#[test]
+fn while_signing_in_the_dialog_says_so_and_cannot_send_again() {
+    let fake = Fake::default();
+    fake.with(|s| s.hold = true);
+    let mut ui = app_with(&fake);
+    ui.get_by_label(strings::SIGN_IN).click();
+    ui.run();
+    fill_in(&mut ui);
+    ui.get_by_label(strings::SIGN_IN_BUTTON).click();
+    ui.run();
+
+    assert!(
+        ui.get_by_label(strings::SIGNING_IN)
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        ui.get_by_label(strings::CANCEL)
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert_eq!(fake.with(|s| s.sign_ins.len()), 1);
+
+    fake.with(|s| s.hold = false);
+    ui.run();
+    assert!(ui.query_by_label(strings::SIGNING_IN).is_none());
+    assert!(ui.query_by_label(strings::SYNC_NOW).is_some());
 }

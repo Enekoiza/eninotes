@@ -26,6 +26,19 @@ pub trait Api {
     ) -> Result<PullResponse>;
 }
 
+/// The server address to use for what the user typed: `https://`, or `http://`
+/// only for a server on this same PC, so that a password never crosses a
+/// network in the clear. `None` for anything else.
+pub fn server_url(input: &str) -> Option<String> {
+    let url = reqwest::Url::parse(input.trim()).ok()?;
+    let allowed = match url.scheme() {
+        "https" => true,
+        "http" => matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+        _ => false,
+    };
+    allowed.then(|| url.as_str().trim_end_matches('/').to_owned())
+}
+
 pub struct HttpApi {
     base: String,
     client: Client,

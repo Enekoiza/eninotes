@@ -314,11 +314,26 @@ impl App {
         }
     }
 
+    /// Starts signing in; `poll_sign_in` tells how it went.
     pub(crate) fn sign_in(&mut self, request: &SignIn) -> std::result::Result<(), SignInError> {
+        let Some(server_url) = eninotes_sync::server_url(&request.server_url) else {
+            return Err(SignInError::InsecureUrl);
+        };
         match self.sync.as_mut() {
-            Some(sync) => sync.sign_in(request),
+            Some(sync) => {
+                sync.sign_in(&SignIn {
+                    server_url,
+                    ..request.clone()
+                });
+                Ok(())
+            }
             None => Err(SignInError::Other(String::new())),
         }
+    }
+
+    /// The outcome of the sign-in that was started, once there is one.
+    pub(crate) fn poll_sign_in(&mut self) -> Option<std::result::Result<(), SignInError>> {
+        self.sync.as_mut()?.poll_sign_in()
     }
 
     pub(crate) fn sign_out(&mut self) {
@@ -332,6 +347,13 @@ impl App {
         let notebooks = self.store.notebooks();
         if let Some(notebooks) = self.report(notebooks) {
             self.notebooks = notebooks;
+            // The server's Inbox may have replaced the one that was shown.
+            if !self.notebooks.iter().any(|n| n.id == self.notebook)
+                && let Some(inbox) = self.notebooks.iter().find(|n| n.is_default)
+            {
+                self.notebook = inbox.id;
+                self.undo = None;
+            }
         }
         let counts = self.store.note_counts();
         if let Some(counts) = self.report(counts) {
@@ -342,9 +364,35 @@ impl App {
             self.board = Board::new(notes);
             self.excerpts.clear();
         }
+        self.follow_pulled_edit();
         self.run_search();
         if self.trash.is_some() {
             self.load_trash();
+        }
+    }
+
+    /// The open note was changed by a pull: without unsaved typing it shows
+    /// the new text; with some, the text stays and is saved from the revision
+    /// it started from.
+    fn follow_pulled_edit(&mut self) {
+        let Some(editor) = self.editor.as_ref().filter(|e| e.unsaved.is_none()) else {
+            return;
+        };
+        let Ok(rev) = self.store.note_rev(editor.id) else {
+            return;
+        };
+        if rev == editor.rev {
+            return;
+        }
+        let id = editor.id;
+        let Some(note) = self.board.notes().iter().find(|n| n.id == id) else {
+            return;
+        };
+        let (title, body) = (note.title.clone(), note.body.clone());
+        if let Some(editor) = self.editor.as_mut() {
+            editor.title = title;
+            editor.body = body;
+            editor.rev = rev;
         }
     }
 
@@ -424,7 +472,7 @@ impl App {
         self.undo = None;
         let created = self.store.create_note(self.notebook);
         if let Some(note) = self.report(created) {
-            let mut editor = Editor::new(&note);
+            let mut editor = Editor::new(&note, None);
             editor.focus_title = true;
             self.editor = Some(editor);
             self.tab = Tab::Edit;
@@ -439,7 +487,8 @@ impl App {
         if self.selected() == Some(id) || !self.flush() {
             return;
         }
-        if let Some(editor) = self.note(id).map(Editor::new) {
+        let rev = self.store.note_rev(id).ok().flatten();
+        if let Some(editor) = self.note(id).map(|note| Editor::new(note, rev)) {
             self.editor = Some(editor);
         }
     }
@@ -461,7 +510,7 @@ impl App {
         };
         let saved = self
             .store
-            .update_note(editor.id, &editor.title, &editor.body);
+            .update_note_from(editor.id, &editor.title, &editor.body, editor.rev);
         let (id, title, body) = (editor.id, editor.title.clone(), editor.body.clone());
         let Some(updated_at) = self.report(saved) else {
             return false;

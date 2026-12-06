@@ -122,7 +122,7 @@ impl Store {
         };
         let now = self.now();
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             for (id, key) in &keys {
                 sqlx::query("UPDATE notebooks SET position = ?, updated_at = ? WHERE id = ?")
                     .bind(key.to_string())
@@ -142,7 +142,7 @@ impl Store {
     pub fn delete_notebook(&self, id: Uuid) -> Result<()> {
         let now = self.now();
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             let is_default: bool = sqlx::query_scalar(
                 "SELECT is_default FROM notebooks WHERE id = ? AND deleted_at IS NULL",
             )

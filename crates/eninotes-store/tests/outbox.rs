@@ -189,3 +189,94 @@ fn a_change_gets_a_new_id_when_the_row_changes_again() {
     test.store.update_note(note.id, "b", "").unwrap();
     assert_ne!(pending_for(&test, note.id).change_id, first);
 }
+
+#[test]
+fn a_new_note_edited_while_its_create_was_on_the_way_is_sent_next_as_an_edit() {
+    let test = TestStore::new();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    let sent = test.store.pending_changes(200).unwrap();
+    let mine = sent.iter().find(|c| c.id == note.id.to_string()).unwrap();
+    test.store.update_note(note.id, "dos", "b").unwrap();
+    test.store
+        .settle_pushed(&[eninotes_store::Settled {
+            change_id: mine.change_id.clone(),
+            entity: Entity::Note,
+            id: note.id.to_string(),
+            rev: Some(5),
+        }])
+        .unwrap();
+    let next = pending_for(&test, note.id);
+    assert_eq!(next.base_rev, Some(5));
+    assert_eq!(next.created_at, None);
+    assert_eq!(
+        next.groups,
+        [Group::Content {
+            title: "dos".into(),
+            body: "b".into()
+        }]
+    );
+}
+
+#[test]
+fn a_create_resent_after_an_edit_keeps_its_change_id() {
+    let test = TestStore::new();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    let first = pending_for(&test, note.id).change_id;
+    test.store.update_note(note.id, "dos", "b").unwrap();
+    let again = pending_for(&test, note.id);
+    assert_eq!(again.change_id, first);
+    assert_eq!(again.base_rev, None);
+}
+
+fn pulled(test: &TestStore, note: Uuid, notebook: Uuid, title: &str, rev: i64) {
+    const WHEN: &str = "2026-12-05T11:00:00.000Z";
+    let row = eninotes_proto::NoteRow {
+        id: note.to_string(),
+        notebook_id: notebook.to_string(),
+        title: title.into(),
+        body: String::new(),
+        position: "80".into(),
+        pinned: false,
+        created_at: WHEN.into(),
+        updated_at: WHEN.into(),
+        deleted_at: None,
+        rev,
+    };
+    test.store
+        .apply_pull(&eninotes_proto::PullResponse {
+            notebooks: Vec::new(),
+            notes: vec![row],
+            next_since: rev,
+            has_more: false,
+        })
+        .unwrap();
+}
+
+#[test]
+fn saving_text_typed_before_a_pull_sends_the_revision_the_editor_saw() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let note = test.store.create_note(inbox).unwrap();
+    test.settle_all();
+    pulled(&test, note.id, inbox, "remota", 2);
+    assert_eq!(test.store.note_rev(note.id).unwrap(), Some(2));
+
+    test.store
+        .update_note_from(note.id, "mía", "", Some(1))
+        .unwrap();
+    assert_eq!(pending_for(&test, note.id).base_rev, Some(1));
+}
+
+#[test]
+fn saving_text_that_started_from_the_current_revision_keeps_it_as_base() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let note = test.store.create_note(inbox).unwrap();
+    test.settle_all();
+    pulled(&test, note.id, inbox, "remota", 2);
+
+    test.store
+        .update_note_from(note.id, "mía", "", Some(2))
+        .unwrap();
+    assert_eq!(pending_for(&test, note.id).base_rev, Some(2));
+}

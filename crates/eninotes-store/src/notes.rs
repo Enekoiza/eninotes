@@ -35,7 +35,7 @@ impl Store {
         check_text(title, body)?;
         let now = self.now();
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             require_notebook(&mut tx, notebook).await?;
             let note = insert_on_top(&mut tx, notebook, title, body, &now).await?;
             tx.commit().await?;
@@ -51,7 +51,7 @@ impl Store {
         notes: impl IntoIterator<Item = (String, String)>,
     ) -> Result<usize> {
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             require_notebook(&mut tx, notebook).await?;
             let mut created = 0;
             for (title, body) in notes {
@@ -66,10 +66,31 @@ impl Store {
 
     /// Saves the text of a note and returns its new modification time.
     pub fn update_note(&self, id: Uuid, title: &str, body: &str) -> Result<String> {
+        self.update_note_from(id, title, body, None)
+    }
+
+    /// Saves the text of a note that was written from revision `seen_rev` of
+    /// it. If a pull moved the note on since, the change is sent from the
+    /// revision the text started from, so that the server merges it instead of
+    /// taking it for an edit of the newer text.
+    pub fn update_note_from(
+        &self,
+        id: Uuid,
+        title: &str,
+        body: &str,
+        seen_rev: Option<i64>,
+    ) -> Result<String> {
         check_text(title, body)?;
         let now = self.now();
         self.run(async {
-            let done = sqlx::query(
+            let mut tx = self.write_tx().await?;
+            let rev: Option<i64> =
+                sqlx::query_scalar("SELECT rev FROM notes WHERE id = ? AND deleted_at IS NULL")
+                    .bind(id.to_string())
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or(Error::NotFound)?;
+            sqlx::query(
                 "UPDATE notes SET title = ?, body = ?, updated_at = ?
                  WHERE id = ? AND deleted_at IS NULL",
             )
@@ -77,11 +98,22 @@ impl Store {
             .bind(body)
             .bind(&now)
             .bind(id.to_string())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
-            if done.rows_affected() == 0 {
-                return Err(Error::NotFound);
+            if let Some(seen) = seen_rev
+                && rev != Some(seen)
+            {
+                sqlx::query(
+                    "UPDATE outbox SET base_rev = MIN(COALESCE(base_rev, ?1), ?1)
+                     WHERE entity = 'note' AND entity_id = ?2
+                       AND json_extract(fields, '$.create') IS NULL",
+                )
+                .bind(seen)
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await?;
             }
+            tx.commit().await?;
             Ok(now.clone())
         })
     }
@@ -89,7 +121,7 @@ impl Store {
     /// Puts a note at the top of another notebook (FR-NT-06).
     pub fn move_note_to_notebook(&self, id: Uuid, notebook: Uuid) -> Result<()> {
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             require_notebook(&mut tx, notebook).await?;
             let (from, pinned): (String, bool) = sqlx::query_as(
                 "SELECT notebook_id, pinned FROM notes WHERE id = ? AND deleted_at IS NULL",
@@ -115,7 +147,7 @@ impl Store {
     /// Pins or unpins a note, which goes to the top of its new group.
     pub fn set_pinned(&self, id: Uuid, pinned: bool) -> Result<()> {
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             let original = find(&mut tx, id).await?;
             if original.pinned != pinned {
                 let position = top_position(&mut tx, original.notebook_id, pinned).await?;
@@ -136,7 +168,7 @@ impl Store {
         let copy = Uuid::now_v7();
         let now = self.now();
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             let original = find(&mut tx, id).await?;
             let next: Option<String> = sqlx::query_scalar(
                 "SELECT position FROM notes
@@ -174,7 +206,7 @@ impl Store {
     /// Puts notes back at the given positions.
     pub fn set_positions(&self, positions: &[(Uuid, Position)]) -> Result<()> {
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             for (id, position) in positions {
                 sqlx::query("UPDATE notes SET position = ? WHERE id = ?")
                     .bind(position.to_string())

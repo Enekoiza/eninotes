@@ -64,7 +64,7 @@ impl Store {
     /// left as it is; it goes out on the next push (SRS 6.3).
     pub fn apply_pull(&self, page: &PullResponse) -> Result<()> {
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             // The triggers that fill the outbox stay silent while this is set.
             sqlx::query("INSERT OR REPLACE INTO sync_state (key, value) VALUES ('applying', '1')")
                 .execute(&mut *tx)

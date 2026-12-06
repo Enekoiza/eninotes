@@ -28,7 +28,7 @@ impl Store {
     /// retried push is recognised by the server (SRS 6.2).
     pub fn pending_changes(&self, limit: usize) -> Result<Vec<Change>> {
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             let rows = sqlx::query(
                 "SELECT seq, entity, entity_id, base_rev, change_id,
                         json_extract(fields, '$.create') AS is_new,
@@ -88,11 +88,12 @@ impl Store {
     /// from the revision the server just gave it.
     pub fn settle_pushed(&self, settled: &[Settled]) -> Result<()> {
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             for one in settled {
                 let entity = entity_name(one.entity);
                 let removed = sqlx::query(
-                    "DELETE FROM outbox WHERE entity = ? AND entity_id = ? AND change_id = ?",
+                    "DELETE FROM outbox
+                     WHERE entity = ? AND entity_id = ? AND change_id = ? AND edited_since_sent = 0",
                 )
                 .bind(entity)
                 .bind(&one.id)
@@ -112,7 +113,9 @@ impl Store {
                     .await?;
                 if removed == 0 {
                     sqlx::query(
-                        "UPDATE outbox SET base_rev = ?
+                        "UPDATE outbox
+                         SET base_rev = ?, fields = json_remove(fields, '$.create'),
+                             change_id = NULL, edited_since_sent = 0
                          WHERE entity = ? AND entity_id = ?",
                     )
                     .bind(rev)

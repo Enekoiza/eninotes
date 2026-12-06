@@ -153,6 +153,8 @@ pub const DEVICE_NAME: &str = "Nombre de este PC";
 pub const SIGN_IN_BUTTON: &str = "Entrar";
 pub const SIGN_IN_REFUSED: &str = "El correo o la contraseña no son correctos";
 pub const SIGN_IN_OFFLINE: &str = "No se puede conectar con el servidor";
+pub const SIGN_IN_INSECURE: &str = "La dirección del servidor debe empezar por https://. Solo se admite http:// para un servidor en este mismo equipo.";
+pub const SIGNING_IN: &str = "Entrando…";
 
 pub fn sign_in_failed(reason: &str) -> String {
     format!("No se ha podido iniciar sesión: {reason}")

@@ -261,3 +261,106 @@ fn a_gone_answer_makes_a_full_resync_that_drops_what_the_server_no_longer_has() 
     assert_eq!(first.titles(), ["nueva", "se queda"]);
     assert!(first.store.pending_changes(200).unwrap().is_empty());
 }
+
+#[test]
+fn an_edit_after_a_lost_create_answer_still_reaches_the_server() {
+    let (_runtime, app) = start();
+    let lose = Cell::new(false);
+    let mut first = Pc::with_api(
+        LosesOneAnswer {
+            inner: HttpApi::new(&app.url("")),
+            lose: &lose,
+        },
+        "uno",
+    );
+    let inbox = first.store.notebooks().unwrap()[0].id;
+    let note = first.store.create_note(inbox).unwrap();
+
+    lose.set(true);
+    assert!(matches!(first.sync(), Err(Error::Offline(_))));
+    // Typed after the create went out, before its answer was known.
+    first.store.update_note(note.id, "dos", "").unwrap();
+    first.sync().unwrap();
+    assert!(first.store.pending_changes(200).unwrap().is_empty());
+
+    let mut second = Pc::sign_in(&app, "dos");
+    second.sync().unwrap();
+    assert_eq!(second.titles(), ["dos"]);
+}
+
+/// Answers pulls from a script and records how it was asked; nothing else.
+struct ScriptedPulls<'a> {
+    answers: std::cell::RefCell<Vec<Result<PullResponse>>>,
+    asked: &'a std::cell::RefCell<Vec<(i64, bool)>>,
+}
+
+impl Api for ScriptedPulls<'_> {
+    fn login(&self, _: &LoginRequest) -> Result<TokenResponse> {
+        unreachable!("no login in this test")
+    }
+    fn refresh(&self, _: &str) -> Result<TokenResponse> {
+        Ok(TokenResponse {
+            access_token: "access".into(),
+            refresh_token: "refresh".into(),
+            expires_in: 900,
+            device_id: "device".into(),
+        })
+    }
+    fn push(&self, _: &str, _: &PushRequest) -> Result<PushResponse> {
+        unreachable!("nothing is queued")
+    }
+    fn pull(&self, _: &str, since: i64, _: u32, resync: bool) -> Result<PullResponse> {
+        self.asked.borrow_mut().push((since, resync));
+        self.answers.borrow_mut().remove(0)
+    }
+}
+
+fn page(next_since: i64, has_more: bool) -> PullResponse {
+    PullResponse {
+        notebooks: Vec::new(),
+        notes: Vec::new(),
+        next_since,
+        has_more,
+    }
+}
+
+#[test]
+fn an_interrupted_resync_starts_again_from_the_beginning() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("eninotes.db")).unwrap();
+    // Not the first round: a pull has been made before.
+    store.set_sync_value("last_pulled_rev", "5").unwrap();
+    // Settle the Inbox, so that nothing is queued.
+    let queued = store.pending_changes(200).unwrap();
+    let settled: Vec<_> = queued
+        .iter()
+        .map(|c| eninotes_store::Settled {
+            change_id: c.change_id.clone(),
+            entity: c.entity,
+            id: c.id.clone(),
+            rev: Some(1),
+        })
+        .collect();
+    store.settle_pushed(&settled).unwrap();
+
+    let asked = std::cell::RefCell::new(Vec::new());
+    let api = ScriptedPulls {
+        answers: std::cell::RefCell::new(vec![
+            Err(Error::Gone),
+            Ok(page(10, true)),
+            Err(Error::Offline("gone away".into())),
+            Ok(page(10, false)),
+        ]),
+        asked: &asked,
+    };
+    let credentials = MemoryCredentials::default();
+    credentials.save("stored").unwrap();
+    let mut engine = Engine::new(api, credentials);
+
+    assert!(matches!(engine.sync_once(&store), Err(Error::Offline(_))));
+    engine.sync_once(&store).unwrap();
+    assert_eq!(
+        *asked.borrow(),
+        [(5, false), (0, true), (10, true), (0, true)]
+    );
+}

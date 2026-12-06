@@ -120,3 +120,162 @@ fn the_sync_state_is_remembered_across_reopening() {
         Some("43")
     );
 }
+
+fn set(ids: &[uuid::Uuid]) -> std::collections::HashSet<String> {
+    ids.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn a_resync_keeps_unsent_notes_and_sends_their_purged_notebook_again() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let book = test.store.create_notebook("B").unwrap();
+    test.settle_all();
+    let note = test.store.create_note(book.id).unwrap();
+
+    test.store.drop_unseen(&set(&[inbox]), &set(&[])).unwrap();
+
+    assert_eq!(test.store.notes(book.id).unwrap().len(), 1);
+    let pending = test.store.pending_changes(200).unwrap();
+    let ids: Vec<_> = pending.iter().map(|c| c.id.clone()).collect();
+    assert_eq!(ids, [book.id.to_string(), note.id.to_string()]);
+    assert_eq!(pending[0].base_rev, None);
+    assert!(pending[0].created_at.is_some());
+    assert_eq!(pending[1].base_rev, None);
+}
+
+#[test]
+fn a_resync_sends_again_as_new_an_unsent_edit_of_a_purged_note() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let note = test.store.create_note(inbox).unwrap();
+    test.settle_all();
+    test.store.update_note(note.id, "editada", "").unwrap();
+
+    test.store.drop_unseen(&set(&[inbox]), &set(&[])).unwrap();
+
+    let pending = test.store.pending_changes(200).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, note.id.to_string());
+    assert_eq!(pending[0].base_rev, None);
+    assert!(pending[0].created_at.is_some());
+    assert_eq!(rev_of_note(&test, note.id), None);
+}
+
+#[test]
+fn a_resync_still_drops_purged_rows_without_local_changes() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let book = test.store.create_notebook("B").unwrap();
+    let note = test.store.create_note(book.id).unwrap();
+    test.settle_all();
+
+    test.store.drop_unseen(&set(&[inbox]), &set(&[])).unwrap();
+
+    assert!(
+        test.store
+            .notebooks()
+            .unwrap()
+            .iter()
+            .all(|n| n.id != book.id)
+    );
+    assert!(test.store.note_rev(note.id).is_err());
+    assert!(test.store.pending_changes(200).unwrap().is_empty());
+}
+
+#[test]
+fn finishing_a_resync_clears_its_flag() {
+    let test = TestStore::new();
+    assert!(!test.store.resync_pending().unwrap());
+    test.store.begin_resync().unwrap();
+    assert!(test.store.resync_pending().unwrap());
+    test.store
+        .drop_unseen(&set(&[test.inbox()]), &set(&[]))
+        .unwrap();
+    assert!(!test.store.resync_pending().unwrap());
+}
+
+#[test]
+fn signing_in_to_another_account_sends_everything_again_as_new() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let note = test.store.create_note(inbox).unwrap();
+    assert!(
+        !test
+            .store
+            .begin_session("https://a.example", "a@x")
+            .unwrap()
+    );
+    test.settle_all();
+    test.store.set_sync_value("last_pulled_rev", "9").unwrap();
+    test.store.begin_resync().unwrap();
+
+    assert!(
+        test.store
+            .begin_session("https://a.example", "b@x")
+            .unwrap()
+    );
+
+    assert_eq!(test.store.sync_value("last_pulled_rev").unwrap(), None);
+    assert!(!test.store.resync_pending().unwrap());
+    assert_eq!(rev_of_note(&test, note.id), None);
+    let pending = test.store.pending_changes(200).unwrap();
+    let ids: Vec<_> = pending.iter().map(|c| c.id.clone()).collect();
+    assert_eq!(ids, [inbox.to_string(), note.id.to_string()]);
+    assert!(pending.iter().all(|c| c.base_rev.is_none()));
+    assert!(pending.iter().all(|c| c.created_at.is_some()));
+}
+
+#[test]
+fn signing_in_again_to_the_same_account_keeps_the_sync_state() {
+    let test = TestStore::new();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    test.store
+        .begin_session("https://a.example", "Yo@X")
+        .unwrap();
+    test.settle_all();
+    test.store.set_sync_value("last_pulled_rev", "9").unwrap();
+
+    assert!(
+        !test
+            .store
+            .begin_session("https://a.example", " yo@x ")
+            .unwrap()
+    );
+
+    assert_eq!(
+        test.store.sync_value("last_pulled_rev").unwrap().as_deref(),
+        Some("9")
+    );
+    assert_eq!(rev_of_note(&test, note.id), Some(1));
+    assert!(test.store.pending_changes(200).unwrap().is_empty());
+}
+
+#[test]
+fn signing_in_with_another_url_but_the_same_account_keeps_the_sync_state() {
+    let test = TestStore::new();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    test.store
+        .begin_session("https://a.example", "yo@x")
+        .unwrap();
+    test.settle_all();
+    test.store.set_sync_value("last_pulled_rev", "9").unwrap();
+
+    assert!(
+        !test
+            .store
+            .begin_session("https://b.example", "yo@x")
+            .unwrap()
+    );
+
+    assert_eq!(
+        test.store.sync_value("last_pulled_rev").unwrap().as_deref(),
+        Some("9")
+    );
+    assert_eq!(rev_of_note(&test, note.id), Some(1));
+    assert!(test.store.pending_changes(200).unwrap().is_empty());
+    assert_eq!(
+        test.store.sync_value("server_url").unwrap().as_deref(),
+        Some("https://b.example")
+    );
+}

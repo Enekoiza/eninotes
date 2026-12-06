@@ -93,7 +93,7 @@ impl Store {
     /// Restores a note, and its notebook if that is in the trash too.
     pub fn restore_note(&self, id: Uuid) -> Result<()> {
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             let notebook: String = sqlx::query_scalar(
                 "UPDATE notes SET deleted_at = NULL
                  WHERE id = ? AND deleted_at IS NOT NULL RETURNING notebook_id",
@@ -114,7 +114,7 @@ impl Store {
     /// Restores a notebook with the notes that were deleted with it.
     pub fn restore_notebook(&self, id: Uuid) -> Result<()> {
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             let deleted_at: String = sqlx::query_scalar(
                 "SELECT deleted_at FROM notebooks WHERE id = ? AND deleted_at IS NOT NULL",
             )
@@ -153,7 +153,7 @@ impl Store {
     /// go first; a notebook takes any it still holds with it.
     fn purge(&self, cutoff: String) -> Result<()> {
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             sqlx::query("DELETE FROM notes WHERE deleted_at <= ?")
                 .bind(&cutoff)
                 .execute(&mut *tx)

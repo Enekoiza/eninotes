@@ -83,6 +83,13 @@ impl Store {
         })
     }
 
+    /// Starts a write transaction that takes the write lock at once, so that
+    /// two connections wait for each other instead of failing as busy when a
+    /// read turns into a write.
+    async fn write_tx(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
+        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
+    }
+
     fn run<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
         self.runtime.block_on(work)
     }

@@ -53,16 +53,51 @@ impl Store {
     }
 }
 
+/// Notes the server did not send in a resync and that still have a revision.
+macro_rules! unseen_notes {
+    () => {
+        "rev IS NOT NULL AND id NOT IN (SELECT id FROM seen WHERE entity = 'note')"
+    };
+}
+
+/// Notebooks the server did not send in a resync that still matter: they have
+/// changes of their own, or hold a note that is not on the server.
+macro_rules! unseen_notebooks {
+    () => {
+        "rev IS NOT NULL
+         AND id NOT IN (SELECT id FROM seen WHERE entity = 'notebook')
+         AND (id IN (SELECT entity_id FROM outbox WHERE entity = 'notebook')
+              OR id IN (SELECT notebook_id FROM notes WHERE rev IS NULL)
+              OR id IN (SELECT notebook_id FROM notes
+                        WHERE id IN (SELECT entity_id FROM outbox WHERE entity = 'note')))"
+    };
+}
+
 impl Store {
+    /// Marks a full resync as started, so that one cut short by an error or a
+    /// closed window starts again from the beginning instead of resuming
+    /// halfway, which would take the rows already seen for purged ones.
+    pub fn begin_resync(&self) -> Result<()> {
+        self.set_sync_value("resync_in_progress", "1")
+    }
+
+    /// Whether a full resync was started and has not finished.
+    pub fn resync_pending(&self) -> Result<bool> {
+        Ok(self.sync_value("resync_in_progress")?.is_some())
+    }
+
     /// After a full resync: forgets the rows the server did not send again,
-    /// unless they hold changes that were never sent. The server purged them.
+    /// unless they hold changes that were never sent. The server purged
+    /// those, so what is left of them is sent again as new, with the notebook
+    /// that holds it. Ends the resync.
     pub fn drop_unseen(
         &self,
         notebooks: &std::collections::HashSet<String>,
         notes: &std::collections::HashSet<String>,
     ) -> Result<()> {
+        let now = self.now();
         self.run(async {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.write_tx().await?;
             sqlx::query("CREATE TEMP TABLE IF NOT EXISTS seen (entity TEXT, id TEXT)")
                 .execute(&mut *tx)
                 .await?;
@@ -83,6 +118,44 @@ impl Store {
             )
             .execute(&mut *tx)
             .await?;
+            // What is left of the unseen notes has changes to send: the server
+            // no longer has the row, so they go as a new note.
+            sqlx::query(concat!(
+                "UPDATE outbox
+                 SET fields = json_patch(fields, '{\"create\":1}'), base_rev = NULL,
+                     change_id = NULL, edited_since_sent = 0
+                 WHERE entity = 'note' AND entity_id IN (SELECT id FROM notes WHERE ",
+                unseen_notes!(),
+                ")"
+            ))
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(concat!(
+                "UPDATE notes SET rev = NULL WHERE ",
+                unseen_notes!()
+            ))
+            .execute(&mut *tx)
+            .await?;
+            // A purged notebook that still matters goes again too: it has
+            // changes of its own, or holds a note that is not on the server.
+            sqlx::query(concat!(
+                "INSERT INTO outbox (entity, entity_id, fields, base_rev, queued_at)
+                 SELECT 'notebook', id, '{\"create\":1}', NULL, ?
+                 FROM notebooks WHERE ",
+                unseen_notebooks!(),
+                " ON CONFLICT (entity, entity_id)
+                 DO UPDATE SET fields = json_patch(fields, '{\"create\":1}'), base_rev = NULL,
+                               change_id = NULL, edited_since_sent = 0"
+            ))
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(concat!(
+                "UPDATE notebooks SET rev = NULL WHERE ",
+                unseen_notebooks!()
+            ))
+            .execute(&mut *tx)
+            .await?;
             sqlx::query(
                 "DELETE FROM notebooks WHERE rev IS NOT NULL
                    AND id NOT IN (SELECT id FROM seen WHERE entity = 'notebook')
@@ -91,8 +164,76 @@ impl Store {
             .execute(&mut *tx)
             .await?;
             sqlx::query("DROP TABLE seen").execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM sync_state WHERE key = 'resync_in_progress'")
+                .execute(&mut *tx)
+                .await?;
             tx.commit().await?;
             Ok(())
+        })
+    }
+}
+
+impl Store {
+    /// Records which server and account this device is signing in to. When it
+    /// is another account than before, what the old one's server knew means
+    /// nothing to the new one: the pull position is forgotten and every row
+    /// is queued as new. Returns whether that happened. Another address for
+    /// the same account keeps everything.
+    pub fn begin_session(&self, server_url: &str, account: &str) -> Result<bool> {
+        let account = account.trim().to_lowercase();
+        let now = self.now();
+        self.run(async {
+            let mut tx = self.write_tx().await?;
+            let old: Option<String> =
+                sqlx::query_scalar("SELECT value FROM sync_state WHERE key = 'account'")
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let reset = old.is_some_and(|old| old != account);
+            if reset {
+                sqlx::query(
+                    "DELETE FROM sync_state WHERE key IN ('last_pulled_rev', 'resync_in_progress')",
+                )
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query("UPDATE notebooks SET rev = NULL")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("UPDATE notes SET rev = NULL")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query(
+                    "INSERT INTO outbox (entity, entity_id, fields, base_rev, queued_at)
+                     SELECT 'notebook', id, '{\"create\":1}', NULL, ? FROM notebooks WHERE true
+                     ON CONFLICT (entity, entity_id)
+                     DO UPDATE SET fields = json_patch(fields, '{\"create\":1}'), base_rev = NULL,
+                                   change_id = NULL, edited_since_sent = 0",
+                )
+                .bind(&now)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO outbox (entity, entity_id, fields, base_rev, queued_at)
+                     SELECT 'note', id, '{\"create\":1}', NULL, ? FROM notes WHERE true
+                     ON CONFLICT (entity, entity_id)
+                     DO UPDATE SET fields = json_patch(fields, '{\"create\":1}'), base_rev = NULL,
+                                   change_id = NULL, edited_since_sent = 0",
+                )
+                .bind(&now)
+                .execute(&mut *tx)
+                .await?;
+            }
+            for (key, value) in [("server_url", server_url), ("account", account.as_str())] {
+                sqlx::query(
+                    "INSERT INTO sync_state (key, value) VALUES (?, ?)
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                )
+                .bind(key)
+                .bind(value)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
+            Ok(reset)
         })
     }
 }

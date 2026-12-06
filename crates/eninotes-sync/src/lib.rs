@@ -6,13 +6,15 @@ mod credentials;
 mod engine;
 mod error;
 mod scheduler;
+mod sessions;
 #[cfg(windows)]
 mod windows_credentials;
 
-pub use api::{Api, HttpApi};
+pub use api::{Api, HttpApi, server_url};
 pub use credentials::{CredentialStore, MemoryCredentials};
 pub use engine::{Engine, Summary};
 pub use error::{Error, Result};
 pub use scheduler::{Scheduler, Status, Timing};
+pub use sessions::{Guarded, Sessions};
 #[cfg(windows)]
 pub use windows_credentials::WindowsCredentials;
