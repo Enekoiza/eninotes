@@ -117,6 +117,63 @@ impl TestApp {
         self.post("/v1/auth/refresh", &json!({ "refresh_token": token }))
             .await
     }
+
+    pub async fn push(&self, token: &str, changes: &[Value]) -> reqwest::Response {
+        self.client
+            .post(self.url("/v1/sync/push"))
+            .bearer_auth(token)
+            .json(&json!({ "changes": changes }))
+            .send()
+            .await
+            .expect("request")
+    }
+
+    /// `query` is the part after `?`, such as `since=0&limit=10`.
+    pub async fn pull(&self, token: &str, query: &str) -> reqwest::Response {
+        self.get(&format!("/v1/sync/pull?{query}"), Some(token))
+            .await
+    }
+}
+
+pub fn new_id() -> String {
+    Uuid::now_v7().to_string()
+}
+
+const WHEN: &str = "2026-12-06T10:00:00Z";
+
+/// A new notebook, with the groups a first upload carries.
+pub fn notebook_change(id: &str, name: &str, position: &str) -> Value {
+    json!({
+        "change_id": new_id(), "entity": "notebook", "id": id, "base_rev": null,
+        "created_at": WHEN, "updated_at": WHEN, "is_default": false,
+        "groups": [
+            { "group": "name", "name": name },
+            { "group": "position", "position": position },
+            { "group": "color", "color": null },
+        ],
+    })
+}
+
+/// A new note, with the groups a first upload carries.
+pub fn note_change(id: &str, notebook: &str, title: &str, body: &str, position: &str) -> Value {
+    json!({
+        "change_id": new_id(), "entity": "note", "id": id, "base_rev": null,
+        "created_at": WHEN, "updated_at": WHEN,
+        "groups": [
+            { "group": "content", "title": title, "body": body },
+            { "group": "placement", "notebook_id": notebook, "position": position },
+            { "group": "flags", "pinned": false },
+        ],
+    })
+}
+
+/// An edit of existing rows: the groups to change, on top of the revision the
+/// device last saw.
+pub fn edit_change(entity: &str, id: &str, base_rev: i64, groups: Value) -> Value {
+    json!({
+        "change_id": new_id(), "entity": entity, "id": id, "base_rev": base_rev,
+        "updated_at": WHEN, "groups": groups,
+    })
 }
 
 pub struct TestDb {
