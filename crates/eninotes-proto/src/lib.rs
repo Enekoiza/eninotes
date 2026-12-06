@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LoginRequest {
     pub email: String,
@@ -9,11 +10,13 @@ pub struct LoginRequest {
     pub device_name: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RefreshRequest {
     pub refresh_token: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Serialize, Deserialize)]
 pub struct TokenResponse {
     pub device_id: String,
@@ -23,6 +26,7 @@ pub struct TokenResponse {
     pub refresh_token: String,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub id: String,
@@ -34,4 +38,138 @@ pub struct DeviceInfo {
     pub revoked: bool,
     /// Whether this is the device asking.
     pub current: bool,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Entity {
+    Notebook,
+    Note,
+}
+
+/// The new values of one field group (SRS 6.1). Notes use `content`,
+/// `placement`, `flags` and `lifecycle`; notebooks use `name`, `position`,
+/// `color` and `lifecycle`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "group", rename_all = "snake_case")]
+pub enum Group {
+    Content {
+        title: String,
+        body: String,
+    },
+    Placement {
+        notebook_id: String,
+        position: String,
+    },
+    Position {
+        position: String,
+    },
+    Flags {
+        pinned: bool,
+    },
+    Name {
+        name: String,
+    },
+    Color {
+        color: Option<String>,
+    },
+    Lifecycle {
+        deleted_at: Option<String>,
+    },
+}
+
+/// One queued local edit (SRS 6.2).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    /// Makes a retried push a no-op.
+    pub change_id: String,
+    pub entity: Entity,
+    pub id: String,
+    /// The revision of the row when the edit started; `null` for a new row,
+    /// which must then carry every group but `lifecycle`.
+    pub base_rev: Option<i64>,
+    /// Required for a new row.
+    #[serde(default)]
+    pub created_at: Option<String>,
+    pub updated_at: String,
+    /// Only read when a notebook is created.
+    #[serde(default)]
+    pub is_default: bool,
+    pub groups: Vec<Group>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PushRequest {
+    pub changes: Vec<Change>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Applied,
+    Merged,
+    ConflictCopy,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeResult {
+    pub change_id: String,
+    pub outcome: Outcome,
+    /// The revision of the row the change was about; for a conflict copy, the
+    /// revision of the copy.
+    pub rev: i64,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushResponse {
+    pub results: Vec<ChangeResult>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotebookRow {
+    pub id: String,
+    pub name: String,
+    pub position: String,
+    pub color: Option<String>,
+    pub is_default: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Set on a tombstone.
+    pub deleted_at: Option<String>,
+    pub rev: i64,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteRow {
+    pub id: String,
+    pub notebook_id: String,
+    pub title: String,
+    pub body: String,
+    pub position: String,
+    pub pinned: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Set on a tombstone.
+    pub deleted_at: Option<String>,
+    pub rev: i64,
+}
+
+/// One page of changes, each list in revision order (SRS 6.3).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullResponse {
+    pub notebooks: Vec<NotebookRow>,
+    pub notes: Vec<NoteRow>,
+    /// Ask for this next; it equals the request's `since` when nothing is new.
+    pub next_since: i64,
+    pub has_more: bool,
 }
