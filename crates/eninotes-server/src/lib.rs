@@ -10,13 +10,19 @@ mod devices;
 pub mod error;
 mod rate_limit;
 pub mod startup;
+pub mod sync;
 pub mod vault;
 
 use std::{net::SocketAddr, sync::Arc};
 
-use axum::{Router, routing::get};
+use axum::{Json, Router, routing::get};
 use sqlx::MySqlPool;
 use tokio::net::TcpListener;
+use utoipa::{
+    Modify, OpenApi,
+    openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
+};
+use utoipa_axum::{router::OpenApiRouter, routes};
 
 const PASSWORD_CHECKS_AT_ONCE: usize = 3;
 
@@ -37,12 +43,56 @@ impl AppState {
     }
 }
 
+/// The API as it describes itself (SRS 7.1).
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "Eninotes sync API", description = "Sign-in, devices, push and pull."),
+    modifiers(&BearerAuth)
+)]
+struct ApiDoc;
+
+/// Declares the `bearer` scheme the secured operations name.
+struct BearerAuth;
+
+impl Modify for BearerAuth {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let scheme = SecurityScheme::Http(
+            HttpBuilder::new()
+                .scheme(HttpAuthScheme::Bearer)
+                .bearer_format("JWT")
+                .build(),
+        );
+        openapi
+            .components
+            .get_or_insert_with(Default::default)
+            .add_security_scheme("bearer", scheme);
+    }
+}
+
+/// Is the service up?
+#[utoipa::path(
+    get,
+    path = "/health",
+    summary = "Health check",
+    responses((status = 200, description = "The service is up", body = String)),
+)]
+async fn health() -> &'static str {
+    "ok"
+}
+
 /// Must be called inside a Tokio runtime.
 pub fn app(state: AppState) -> Router {
-    Router::new()
-        .route("/health", get(|| async { "ok" }))
-        .merge(auth::routes())
+    let (router, mut api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .routes(routes!(health))
         .merge(devices::routes())
+        .merge(sync::routes())
+        .split_for_parts();
+    let (auth, auth_api) = auth::routes();
+    api.merge(auth_api);
+    let document = Json(api);
+    router
+        .merge(auth)
+        .route("/v1/openapi.json", get(move || async move { document }))
         .with_state(state)
 }
 

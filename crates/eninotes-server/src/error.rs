@@ -6,8 +6,45 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
+use utoipa::{IntoResponses, ToSchema};
+
+/// The body of every error response (RFC 9457).
+#[derive(Serialize, ToSchema)]
+#[allow(dead_code)]
+pub struct Problem {
+    /// Always `about:blank`.
+    r#type: String,
+    title: String,
+    status: u16,
+    detail: String,
+}
+
+macro_rules! problem_response {
+    ($name:ident, $status:literal, $description:literal) => {
+        #[derive(IntoResponses)]
+        #[response(status = $status, description = $description, content_type = "application/problem+json")]
+        #[allow(dead_code)]
+        pub struct $name(#[to_schema] Problem);
+    };
+}
+
+problem_response!(BadRequest, 400, "The request is not valid");
+problem_response!(Unauthorized, 401, "Missing, invalid or revoked credentials");
+problem_response!(NotFound, 404, "No such row or device");
+problem_response!(Conflict, 409, "A row with this id already exists");
+problem_response!(
+    Gone,
+    410,
+    "Deletions this device has not seen were purged; pull again with `resync=true`"
+);
+problem_response!(
+    TooLarge,
+    413,
+    "A note body is larger than 1 MiB or the request is too big"
+);
+problem_response!(TooManyRequests, 429, "Too many sign-in attempts");
 
 #[derive(Debug)]
 pub struct ApiError {
