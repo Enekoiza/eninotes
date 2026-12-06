@@ -153,10 +153,16 @@ impl LiveSync {
                     return Err(Error::NotSignedIn);
                 }
                 if store.is_none() {
-                    store = Some(Store::open(&path).map_err(Error::from)?);
+                    store = Some(
+                        Store::open(&path)
+                            .map_err(Error::from)
+                            .inspect_err(|error| eprintln!("sync round failed: {error}"))?,
+                    );
                 }
                 let store = store.as_ref().expect("opened just above");
-                engine.sync_once(store)
+                engine
+                    .sync_once(store)
+                    .inspect_err(|error| eprintln!("sync round failed: {error}"))
             },
             move |_: &Status, summary: Option<Summary>| {
                 if summary.is_some_and(|s| s.pulled > 0) {
@@ -169,6 +175,7 @@ impl LiveSync {
 }
 
 fn sign_in_error(error: Error) -> SignInError {
+    eprintln!("sign-in failed: {error}");
     match error {
         Error::Unauthorized => SignInError::Rejected,
         Error::Offline(_) => SignInError::Offline,
@@ -203,6 +210,8 @@ impl SyncService for LiveSync {
     fn sign_in(&mut self, request: &SignIn) {
         self.attempt = None;
         self.ready = None;
+        // An earlier attempt can no longer take over.
+        let attempt = self.sessions.new_attempt();
         let Some(url) = server_url(&request.server_url) else {
             self.ready = Some(Err(SignInError::InsecureUrl));
             return;
@@ -221,11 +230,15 @@ impl SyncService for LiveSync {
         // The server may take a while: the window must stay alive meanwhile.
         std::thread::spawn(move || {
             let result = (|| {
-                let store = Store::open(&path).map_err(|_| SignInError::Failed(Failure::Store))?;
+                let store = Store::open(&path).map_err(|error| {
+                    eprintln!("cannot open the notes to sign in: {error}");
+                    SignInError::Failed(Failure::Store)
+                })?;
                 let handover = Handover {
                     sessions: &sessions,
                     expected,
                     rounds: &rounds,
+                    attempt,
                 };
                 Engine::sign_in(
                     HttpApi::new(&url),

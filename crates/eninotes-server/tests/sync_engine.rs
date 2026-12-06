@@ -5,14 +5,18 @@ mod common;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use common::{EMAIL, PASSWORD, TestApp};
 use eninotes_proto::{Group, LoginRequest, PullResponse, PushRequest, PushResponse, TokenResponse};
 use eninotes_store::Store;
 use eninotes_sync::{
-    Api, CredentialStore, Engine, Error, Handover, HttpApi, MemoryCredentials, Result, Sessions,
+    Api, CredentialStore, Engine, Error, Failure, Handover, HttpApi, MemoryCredentials, Result,
+    Sessions,
 };
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -454,7 +458,9 @@ fn an_interrupted_resync_starts_again_from_the_beginning() {
 struct RefusesOne<'a> {
     bad: String,
     status: u16,
+    detail: &'static str,
     pushes: &'a std::cell::RefCell<Vec<usize>>,
+    pulls: &'a Cell<usize>,
     next_rev: Cell<i64>,
 }
 
@@ -470,7 +476,7 @@ impl Api for RefusesOne<'_> {
         if request.changes.iter().any(|change| change.id == self.bad) {
             return Err(Error::Rejected {
                 status: self.status,
-                detail: "change 0: a row with this id already exists".into(),
+                detail: self.detail.into(),
             });
         }
         let results = request
@@ -489,6 +495,7 @@ impl Api for RefusesOne<'_> {
         Ok(PushResponse { results })
     }
     fn pull(&self, _: &str, _: i64, _: u32, _: bool) -> Result<PullResponse> {
+        self.pulls.set(self.pulls.get() + 1);
         Ok(page(1, false))
     }
 }
@@ -522,17 +529,23 @@ fn engine_for<A: Api>(api: A) -> Engine<A, MemoryCredentials> {
 fn a_change_the_server_refuses_does_not_hold_back_the_others() {
     let (_dir, store, [a, b, c]) = store_with_three_notes();
     let pushes = std::cell::RefCell::new(Vec::new());
+    let pulls = Cell::new(0);
     let mut engine = engine_for(RefusesOne {
         bad: b.to_string(),
         status: 409,
+        detail: "change 0: a row with this id already exists",
         pushes: &pushes,
+        pulls: &pulls,
         next_rev: Cell::new(10),
     });
 
-    assert!(matches!(
-        engine.sync_once(&store),
-        Err(Error::Rejected { status: 409, .. })
-    ));
+    let Err(Error::Refused { cause, summary }) = engine.sync_once(&store) else {
+        panic!("the round should report the refusal");
+    };
+    assert!(matches!(*cause, Error::Rejected { status: 409, .. }));
+    assert_eq!(summary.pushed, 3);
+    assert_eq!(*pushes.borrow(), [4, 1, 1, 1, 1]);
+    assert_eq!(pulls.get(), 1);
 
     let left: Vec<_> = store
         .pending_changes(200)
@@ -549,10 +562,13 @@ fn a_change_the_server_refuses_does_not_hold_back_the_others() {
 fn a_busy_server_is_not_asked_change_by_change() {
     let (_dir, store, [_, b, _]) = store_with_three_notes();
     let pushes = std::cell::RefCell::new(Vec::new());
+    let pulls = Cell::new(0);
     let mut engine = engine_for(RefusesOne {
         bad: b.to_string(),
         status: 429,
+        detail: "change 0: a row with this id already exists",
         pushes: &pushes,
+        pulls: &pulls,
         next_rev: Cell::new(10),
     });
 
@@ -563,6 +579,148 @@ fn a_busy_server_is_not_asked_change_by_change() {
 
     assert_eq!(*pushes.borrow(), [4]);
     assert_eq!(store.pending_changes(200).unwrap().len(), 4);
+}
+
+#[test]
+fn a_refused_change_does_not_stop_the_later_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("eninotes.db")).unwrap();
+    store.set_sync_value("last_pulled_rev", "1").unwrap();
+    let inbox = store.notebooks().unwrap()[0].id;
+    let bad = store.create_note(inbox).unwrap().id;
+    let more: Vec<_> = (0..249)
+        .map(|i| (format!("nota {i:03}"), String::new()))
+        .collect();
+    store.create_notes(inbox, more).unwrap();
+    assert_eq!(store.pending_changes(500).unwrap().len(), 251);
+
+    let pushes = std::cell::RefCell::new(Vec::new());
+    let pulls = Cell::new(0);
+    let mut engine = engine_for(RefusesOne {
+        bad: bad.to_string(),
+        status: 409,
+        detail: "change 0: a row with this id already exists",
+        pushes: &pushes,
+        pulls: &pulls,
+        next_rev: Cell::new(10),
+    });
+
+    let Err(Error::Refused { cause, summary }) = engine.sync_once(&store) else {
+        panic!("the round should report the refusal");
+    };
+    assert!(matches!(*cause, Error::Rejected { status: 409, .. }));
+    assert_eq!(summary.pushed, 250);
+    let left: Vec<_> = store
+        .pending_changes(500)
+        .unwrap()
+        .into_iter()
+        .map(|change| change.id)
+        .collect();
+    assert_eq!(left, [bad.to_string()]);
+    let pushes = pushes.borrow();
+    assert_eq!(pushes.len(), 202);
+    assert_eq!(pushes[0], 200);
+    assert_eq!(*pushes.last().unwrap(), 51);
+    assert_eq!(pulls.get(), 1);
+}
+
+#[test]
+fn a_refusal_that_names_no_change_is_not_sent_change_by_change() {
+    let (_dir, store, [_, b, _]) = store_with_three_notes();
+    let pushes = std::cell::RefCell::new(Vec::new());
+    let pulls = Cell::new(0);
+    let mut engine = engine_for(RefusesOne {
+        bad: b.to_string(),
+        status: 404,
+        detail: "",
+        pushes: &pushes,
+        pulls: &pulls,
+        next_rev: Cell::new(10),
+    });
+
+    assert!(matches!(
+        engine.sync_once(&store),
+        Err(Error::Rejected { status: 404, .. })
+    ));
+
+    assert_eq!(*pushes.borrow(), [4]);
+    assert_eq!(pulls.get(), 0);
+    assert_eq!(store.pending_changes(200).unwrap().len(), 4);
+}
+
+#[test]
+fn the_server_names_the_change_it_refuses() {
+    let (_runtime, app) = start();
+    let pc = Pc::sign_in(&app, "uno");
+    let inbox = pc.store.notebooks().unwrap()[0].id;
+    pc.store.create_note(inbox).unwrap();
+    let mut change = pc.store.pending_changes(1).unwrap().remove(0);
+    let api = HttpApi::new(&app.url(""));
+    let tokens = api
+        .login(&LoginRequest {
+            email: EMAIL.into(),
+            password: PASSWORD.into(),
+            device_name: "dos".into(),
+        })
+        .unwrap();
+    api.push(
+        &tokens.access_token,
+        &PushRequest {
+            changes: vec![change.clone()],
+        },
+    )
+    .unwrap();
+
+    // The same row created again, as a new change.
+    change.change_id = uuid::Uuid::now_v7().to_string();
+    let refused = api.push(
+        &tokens.access_token,
+        &PushRequest {
+            changes: vec![change],
+        },
+    );
+
+    let Err(Error::Rejected {
+        status: 409,
+        detail,
+    }) = refused
+    else {
+        panic!("the server should refuse with a 409");
+    };
+    assert!(detail.starts_with("change 0: "), "{detail}");
+}
+
+/// Answers every push with no result at all.
+struct AnswersNothing;
+
+impl Api for AnswersNothing {
+    fn login(&self, _: &LoginRequest) -> Result<TokenResponse> {
+        unreachable!("no login in this test")
+    }
+    fn refresh(&self, _: &str) -> Result<TokenResponse> {
+        Ok(tokens("device"))
+    }
+    fn push(&self, _: &str, _: &PushRequest) -> Result<PushResponse> {
+        Ok(PushResponse {
+            results: Vec::new(),
+        })
+    }
+    fn pull(&self, _: &str, _: i64, _: u32, _: bool) -> Result<PullResponse> {
+        Ok(page(1, false))
+    }
+}
+
+#[test]
+fn a_push_the_server_answers_with_nothing_is_unexpected() {
+    let (_dir, store, _) = store_with_three_notes();
+    let mut engine = engine_for(AnswersNothing);
+
+    let Err(error) = engine.sync_once(&store) else {
+        panic!("an empty answer is a failure");
+    };
+
+    assert!(matches!(error, Error::Unanswered));
+    assert_eq!(error.failure(), Failure::Unexpected);
 }
 
 /// Answers a login from a script; nothing else is reachable.
@@ -619,7 +777,7 @@ fn login_request(email: &str) -> LoginRequest {
 fn signed_in_store() -> (TempDir, Store, Sessions, u64) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("eninotes.db")).unwrap();
-    store.begin_session("https://a", "a@x").unwrap();
+    store.begin_session("https://a", "a@x", "device-a").unwrap();
     let sessions = Sessions::default();
     let running = sessions.begin();
     (dir, store, sessions, running)
@@ -639,6 +797,7 @@ fn a_refused_sign_in_leaves_the_running_session_and_its_token_alone() {
             sessions: &sessions,
             expected: running,
             rounds: &rounds,
+            attempt: sessions.new_attempt(),
         },
         &store,
         "https://b",
@@ -687,6 +846,7 @@ fn a_sign_in_records_the_account_before_it_keeps_the_new_token() {
             sessions: &sessions,
             expected: running,
             rounds: &rounds,
+            attempt: sessions.new_attempt(),
         },
         &store,
         "https://b",
@@ -738,6 +898,7 @@ fn a_sign_in_that_cannot_keep_its_token_leaves_no_token_behind() {
             sessions: &sessions,
             expected: running,
             rounds: &rounds,
+            attempt: sessions.new_attempt(),
         },
         &store,
         "https://b",
@@ -746,6 +907,136 @@ fn a_sign_in_that_cannot_keep_its_token_leaves_no_token_behind() {
 
     assert!(matches!(result, Err(Error::Credentials(_))));
     assert_eq!(*held.borrow(), None);
+    // The store was reset for b@x, which cannot be undone: the running session
+    // ends and its token is cleared so that it never syncs another account's
+    // store.
+    assert_eq!(store.sync_value("account").unwrap().as_deref(), Some("b@x"));
+    assert!(!sessions.is_current(running));
+}
+
+#[test]
+fn a_sign_in_to_the_same_account_that_cannot_keep_its_token_changes_nothing() {
+    let (_dir, store, sessions, running) = signed_in_store();
+    let held = Rc::new(RefCell::new(Some("old".to_owned())));
+    let rounds = Mutex::new(());
+
+    let result = Engine::sign_in(
+        LoginOnly::new(Ok(tokens("device-b"))),
+        CannotSave(held.clone()),
+        &Handover {
+            sessions: &sessions,
+            expected: running,
+            rounds: &rounds,
+            attempt: sessions.new_attempt(),
+        },
+        &store,
+        "https://b",
+        &login_request("a@x"),
+    );
+
+    assert!(matches!(result, Err(Error::Credentials(_))));
+    assert_eq!(store.sync_value("account").unwrap().as_deref(), Some("a@x"));
+    assert_eq!(
+        store.sync_value("server_url").unwrap().as_deref(),
+        Some("https://a")
+    );
+    assert_eq!(
+        store.sync_value("device_id").unwrap().as_deref(),
+        Some("device-a")
+    );
+    assert!(sessions.is_current(running));
+    assert_eq!(held.borrow().as_deref(), Some("old"));
+}
+
+/// While it saves, a sign-out is started on another thread; it must wait.
+struct SignsOutWhileSaving {
+    sessions: Sessions,
+    slipped: Rc<Cell<bool>>,
+    done: Arc<AtomicBool>,
+    worker: Rc<RefCell<Option<std::thread::JoinHandle<()>>>>,
+}
+
+impl CredentialStore for SignsOutWhileSaving {
+    fn load(&self) -> Result<Option<String>> {
+        Ok(None)
+    }
+    fn save(&self, _: &str) -> Result<()> {
+        let sessions = self.sessions.clone();
+        let done = self.done.clone();
+        *self.worker.borrow_mut() = Some(std::thread::spawn(move || {
+            sessions.end(|| {});
+            done.store(true, Ordering::SeqCst);
+        }));
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        self.slipped.set(self.done.load(Ordering::SeqCst));
+        Ok(())
+    }
+    fn clear(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_sign_out_cannot_slip_into_a_sign_in_that_is_taking_over() {
+    let (_dir, store, sessions, running) = signed_in_store();
+    let slipped = Rc::new(Cell::new(false));
+    let worker = Rc::new(RefCell::new(None));
+    let rounds = Mutex::new(());
+
+    let result = Engine::sign_in(
+        LoginOnly::new(Ok(tokens("device-b"))),
+        SignsOutWhileSaving {
+            sessions: sessions.clone(),
+            slipped: slipped.clone(),
+            done: Arc::new(AtomicBool::new(false)),
+            worker: worker.clone(),
+        },
+        &Handover {
+            sessions: &sessions,
+            expected: running,
+            rounds: &rounds,
+            attempt: sessions.new_attempt(),
+        },
+        &store,
+        "https://b",
+        &login_request("b@x"),
+    );
+
+    let Ok((_engine, session)) = result else {
+        panic!("the sign-in should work");
+    };
+    assert!(!slipped.get(), "the sign-out waited for the take-over");
+    worker.borrow_mut().take().unwrap().join().unwrap();
+    assert!(!sessions.is_current(session));
+}
+
+#[test]
+fn an_abandoned_sign_in_changes_nothing() {
+    let (_dir, store, sessions, running) = signed_in_store();
+    let credentials = Arc::new(MemoryCredentials::default());
+    credentials.save("old").unwrap();
+    let rounds = Mutex::new(());
+    let attempt = sessions.new_attempt();
+    sessions.new_attempt();
+
+    let result = Engine::sign_in(
+        LoginOnly::new(Ok(tokens("device-b"))),
+        SharedCredentials(credentials.clone()),
+        &Handover {
+            sessions: &sessions,
+            expected: running,
+            rounds: &rounds,
+            attempt,
+        },
+        &store,
+        "https://b",
+        &login_request("b@x"),
+    );
+
+    assert!(matches!(result, Err(Error::NotSignedIn)));
+    assert_eq!(store.sync_value("account").unwrap().as_deref(), Some("a@x"));
+    assert!(sessions.is_current(running));
+    assert_eq!(credentials.load().unwrap().as_deref(), Some("old"));
 }
 
 #[test]
@@ -764,6 +1055,7 @@ fn a_sign_in_overtaken_by_a_sign_out_changes_nothing() {
             sessions: &sessions,
             expected,
             rounds: &rounds,
+            attempt: sessions.new_attempt(),
         },
         &store,
         "https://b",

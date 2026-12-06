@@ -12,6 +12,14 @@ pub enum Error {
         status: u16,
         detail: String,
     },
+    /// The server answered a push without saying anything about the changes
+    /// sent.
+    Unanswered,
+    /// A change was refused; the rest of the round, pull included, still ran.
+    Refused {
+        cause: Box<Error>,
+        summary: crate::Summary,
+    },
     /// No refresh token is stored: the device has not signed in.
     NotSignedIn,
     /// The credential store failed.
@@ -37,6 +45,7 @@ impl Error {
     pub fn failure(&self) -> Failure {
         match self {
             Self::Rejected { status, .. } => Failure::Rejected(*status),
+            Self::Refused { cause, .. } => cause.failure(),
             Self::Credentials(_) => Failure::Credentials,
             Self::Store(_) => Failure::Store,
             _ => Failure::Unexpected,
@@ -55,6 +64,8 @@ impl std::fmt::Display for Error {
             Self::Rejected { status, detail } => {
                 write!(f, "the server answered {status}: {detail}")
             }
+            Self::Unanswered => f.write_str("the server answered none of the changes sent"),
+            Self::Refused { cause, .. } => write!(f, "the server refused a change: {cause}"),
             Self::NotSignedIn => f.write_str("this device is not signed in"),
             Self::Credentials(reason) => write!(f, "cannot use the credential store: {reason}"),
             Self::Store(error) => write!(f, "{error}"),

@@ -59,3 +59,14 @@ impl CredentialStore for SharedCredentials {
         self.0.clear()
     }
 }
+
+#[test]
+fn a_newer_attempt_stops_an_older_one_from_taking_over() {
+    let s = Sessions::default();
+    let cur = s.current();
+    let old = s.new_attempt();
+    let new = s.new_attempt();
+    assert!(s.take_over(cur, old).is_none());
+    let t = s.take_over(cur, new).unwrap();
+    assert_eq!(t.begin(), cur + 1);
+}

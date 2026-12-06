@@ -452,7 +452,7 @@ fn signing_in_to_another_account_sends_everything_again_as_new() {
     assert!(
         !test
             .store
-            .begin_session("https://a.example", "a@x")
+            .begin_session("https://a.example", "a@x", "device-a")
             .unwrap()
     );
     test.settle_all();
@@ -461,7 +461,7 @@ fn signing_in_to_another_account_sends_everything_again_as_new() {
 
     assert!(
         test.store
-            .begin_session("https://a.example", "b@x")
+            .begin_session("https://a.example", "b@x", "device-b")
             .unwrap()
     );
 
@@ -480,7 +480,7 @@ fn signing_in_again_to_the_same_account_keeps_the_sync_state() {
     let test = TestStore::new();
     let note = test.store.create_note(test.inbox()).unwrap();
     test.store
-        .begin_session("https://a.example", "Yo@X")
+        .begin_session("https://a.example", "Yo@X", "device-a")
         .unwrap();
     test.settle_all();
     test.store.set_sync_value("last_pulled_rev", "9").unwrap();
@@ -488,7 +488,7 @@ fn signing_in_again_to_the_same_account_keeps_the_sync_state() {
     assert!(
         !test
             .store
-            .begin_session("https://a.example", " yo@x ")
+            .begin_session("https://a.example", " yo@x ", "device-a")
             .unwrap()
     );
 
@@ -505,7 +505,7 @@ fn signing_in_with_another_url_but_the_same_account_keeps_the_sync_state() {
     let test = TestStore::new();
     let note = test.store.create_note(test.inbox()).unwrap();
     test.store
-        .begin_session("https://a.example", "yo@x")
+        .begin_session("https://a.example", "yo@x", "device-a")
         .unwrap();
     test.settle_all();
     test.store.set_sync_value("last_pulled_rev", "9").unwrap();
@@ -513,7 +513,7 @@ fn signing_in_with_another_url_but_the_same_account_keeps_the_sync_state() {
     assert!(
         !test
             .store
-            .begin_session("https://b.example", "yo@x")
+            .begin_session("https://b.example", "yo@x", "device-a")
             .unwrap()
     );
 
@@ -526,6 +526,36 @@ fn signing_in_with_another_url_but_the_same_account_keeps_the_sync_state() {
     assert_eq!(
         test.store.sync_value("server_url").unwrap().as_deref(),
         Some("https://b.example")
+    );
+}
+
+#[test]
+fn beginning_a_session_records_the_device_with_the_account() {
+    let test = TestStore::new();
+    test.store
+        .begin_session("https://a.example", "a@x", "device-a")
+        .unwrap();
+
+    assert_eq!(
+        test.store.sync_value("device_id").unwrap().as_deref(),
+        Some("device-a")
+    );
+}
+
+#[test]
+fn restoring_sync_values_sets_and_clears_them_together() {
+    let test = TestStore::new();
+    test.store.set_sync_value("server_url", "x").unwrap();
+    test.store.set_sync_value("account", "b@x").unwrap();
+
+    test.store
+        .restore_sync_values(&[("server_url", None), ("account", Some("a@x".into()))])
+        .unwrap();
+
+    assert_eq!(test.store.sync_value("server_url").unwrap(), None);
+    assert_eq!(
+        test.store.sync_value("account").unwrap().as_deref(),
+        Some("a@x")
     );
 }
 
@@ -542,7 +572,7 @@ fn pending_of(test: &TestStore, id: uuid::Uuid) -> Option<eninotes_proto::Change
 fn signing_in_to_another_account_sends_a_pending_notebook_with_real_dates() {
     let test = TestStore::new();
     test.store
-        .begin_session("https://a.example", "a@x")
+        .begin_session("https://a.example", "a@x", "device-a")
         .unwrap();
     test.settle_all();
     let placeholder_id = uuid::Uuid::now_v7();
@@ -550,7 +580,7 @@ fn signing_in_to_another_account_sends_a_pending_notebook_with_real_dates() {
 
     assert!(
         test.store
-            .begin_session("https://a.example", "b@x")
+            .begin_session("https://a.example", "b@x", "device-b")
             .unwrap()
     );
 
@@ -565,7 +595,7 @@ fn signing_in_to_another_account_forgets_an_empty_pending_notebook() {
     let test = TestStore::new();
     let inbox = test.inbox();
     test.store
-        .begin_session("https://a.example", "a@x")
+        .begin_session("https://a.example", "a@x", "device-a")
         .unwrap();
     test.settle_all();
     let placeholder_id = uuid::Uuid::now_v7();
@@ -575,7 +605,7 @@ fn signing_in_to_another_account_forgets_an_empty_pending_notebook() {
 
     assert!(
         test.store
-            .begin_session("https://a.example", "b@x")
+            .begin_session("https://a.example", "b@x", "device-b")
             .unwrap()
     );
 

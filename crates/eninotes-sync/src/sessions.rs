@@ -7,17 +7,26 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::{CredentialStore, Error, Result};
 
+#[derive(Default)]
+struct State {
+    current: u64,
+    attempt: u64,
+}
+
 /// The number of the current session; each sign-in and sign-out moves it on.
+///
+/// Nothing that locks `Sessions` (a `Guarded` store, `is_current`) may be
+/// called while a `TakeOver` is held.
 #[derive(Clone, Default)]
-pub struct Sessions(Arc<Mutex<u64>>);
+pub struct Sessions(Arc<Mutex<State>>);
 
 impl Sessions {
-    fn lock(&self) -> MutexGuard<'_, u64> {
+    fn lock(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn current(&self) -> u64 {
-        *self.lock()
+        self.lock().current
     }
 
     pub fn is_current(&self, session: u64) -> bool {
@@ -26,27 +35,42 @@ impl Sessions {
 
     /// Starts a new session, which ends every earlier one.
     pub fn begin(&self) -> u64 {
-        let mut current = self.lock();
-        *current += 1;
-        *current
+        let mut state = self.lock();
+        state.current += 1;
+        state.current
     }
 
     /// Starts a new session only if `expected` is still the current one: a
     /// sign-out or another sign-in since then wins.
     pub fn begin_after(&self, expected: u64) -> Option<u64> {
-        let mut current = self.lock();
-        if *current != expected {
+        let mut state = self.lock();
+        if state.current != expected {
             return None;
         }
-        *current += 1;
-        Some(*current)
+        state.current += 1;
+        Some(state.current)
+    }
+
+    /// Starts a sign-in attempt; every earlier one can no longer take over.
+    pub fn new_attempt(&self) -> u64 {
+        let mut state = self.lock();
+        state.attempt += 1;
+        state.attempt
+    }
+
+    /// Holds off every sign-in and sign-out until the returned turn is dropped
+    /// or begins the new session. Only if `expected` is still the current
+    /// session and `attempt` the latest attempt.
+    pub fn take_over(&self, expected: u64, attempt: u64) -> Option<TakeOver<'_>> {
+        let state = self.lock();
+        (state.current == expected && state.attempt == attempt).then_some(TakeOver(state))
     }
 
     /// Ends the current session and runs `clear` before anything else can
     /// save a token.
     pub fn end(&self, clear: impl FnOnce()) {
-        let mut current = self.lock();
-        *current += 1;
+        let mut state = self.lock();
+        state.current += 1;
         clear();
     }
 
@@ -57,6 +81,18 @@ impl Sessions {
             session,
             inner,
         }
+    }
+}
+
+/// The right to start the next session, with every other sign-in and
+/// sign-out held off.
+pub struct TakeOver<'a>(MutexGuard<'a, State>);
+
+impl TakeOver<'_> {
+    /// Starts the new session, which ends the one that was running.
+    pub fn begin(mut self) -> u64 {
+        self.0.current += 1;
+        self.0.current
     }
 }
 
@@ -81,16 +117,16 @@ impl<C: CredentialStore> CredentialStore for Guarded<C> {
     }
 
     fn save(&self, refresh_token: &str) -> Result<()> {
-        let current = self.sessions.lock();
-        if *current != self.session {
+        let state = self.sessions.lock();
+        if state.current != self.session {
             return Err(Error::NotSignedIn);
         }
         self.inner.save(refresh_token)
     }
 
     fn clear(&self) -> Result<()> {
-        let current = self.sessions.lock();
-        if *current != self.session {
+        let state = self.sessions.lock();
+        if state.current != self.session {
             return Ok(());
         }
         self.inner.clear()

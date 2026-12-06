@@ -175,3 +175,38 @@ fn it_reports_each_finished_round_to_the_listener() {
     });
     wait_for("the listener", || heard.load(Ordering::SeqCst) >= 2);
 }
+
+#[test]
+fn a_round_with_a_refused_change_still_reports_what_it_did() {
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = heard.clone();
+    let _scheduler = Scheduler::spawn(
+        timing(),
+        || {
+            Err(Error::Refused {
+                cause: Box::new(Error::Rejected {
+                    status: 409,
+                    detail: "change 0: a row with this id already exists".into(),
+                }),
+                summary: Summary {
+                    pulled: 2,
+                    ..Default::default()
+                },
+            })
+        },
+        move |status: &Status, summary: Option<Summary>| {
+            sink.lock().unwrap().push((status.clone(), summary));
+        },
+    );
+    wait_for("the listener", || !heard.lock().unwrap().is_empty());
+    assert_eq!(
+        heard.lock().unwrap()[0],
+        (
+            Status::Error(Failure::Rejected(409)),
+            Some(Summary {
+                pulled: 2,
+                ..Default::default()
+            })
+        )
+    );
+}

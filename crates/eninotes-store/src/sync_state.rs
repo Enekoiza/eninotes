@@ -40,6 +40,35 @@ impl Store {
         })
     }
 
+    /// Puts sync values back as they were, all at once.
+    pub fn restore_sync_values(&self, values: &[(&str, Option<String>)]) -> Result<()> {
+        self.run(async {
+            let mut tx = self.write_tx().await?;
+            for (key, value) in values {
+                match value {
+                    Some(value) => {
+                        sqlx::query(
+                            "INSERT INTO sync_state (key, value) VALUES (?, ?)
+                             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                        )
+                        .bind(key)
+                        .bind(value)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                    None => {
+                        sqlx::query("DELETE FROM sync_state WHERE key = ?")
+                            .bind(key)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                }
+            }
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
     /// The revision the server gave a note, or `None` while it has none.
     pub fn note_rev(&self, id: Uuid) -> Result<Option<i64>> {
         self.run(async {
@@ -209,14 +238,15 @@ impl Store {
 }
 
 impl Store {
-    /// Records which server and account this device is signing in to. When it
+    /// Records which server and account this device is signing in to, and the
+    /// device the server gave this sign-in, all in one go. When it
     /// is another account than before, what the old one's server knew means
     /// nothing to the new one: the pull position is forgotten and every row
     /// is queued as new. Returns whether that happened. Another address for
     /// the same account keeps everything. A notebook only known from its notes
     /// is sent with the time it is sent as its dates, or forgotten when it
     /// holds no note.
-    pub fn begin_session(&self, server_url: &str, account: &str) -> Result<bool> {
+    pub fn begin_session(&self, server_url: &str, account: &str, device_id: &str) -> Result<bool> {
         let account = account.trim().to_lowercase();
         let now = self.now();
         self.run(async {
@@ -278,7 +308,11 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
             }
-            for (key, value) in [("server_url", server_url), ("account", account.as_str())] {
+            for (key, value) in [
+                ("server_url", server_url),
+                ("account", account.as_str()),
+                ("device_id", device_id),
+            ] {
                 sqlx::query(
                     "INSERT INTO sync_state (key, value) VALUES (?, ?)
                      ON CONFLICT (key) DO UPDATE SET value = excluded.value",

@@ -44,6 +44,8 @@ pub struct Handover<'a> {
     /// Held by every round of sync, so that a sign-in never changes the
     /// account under one.
     pub rounds: &'a Mutex<()>,
+    /// The attempt this sign-in is, from `Sessions::new_attempt`.
+    pub attempt: u64,
 }
 
 pub struct Engine<A, C> {
@@ -95,46 +97,65 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
 
     /// Sends what is queued and fetches what is new. A device that has never
     /// pulled fetches first, so that it takes the server's Inbox before it
-    /// could send its own.
+    /// could send its own. A refused change stays queued; the others and the
+    /// pull still go, then the refusal is returned with what the round did.
     pub fn sync_once(&mut self, store: &Store) -> Result<Summary> {
         let mut summary = Summary::default();
         let first_time = store.sync_value("last_pulled_rev")?.is_none();
-        if first_time {
+        let refused = if first_time {
             self.pull(store, &mut summary)?;
-            self.push(store, &mut summary)?;
+            self.push(store, &mut summary)?
         } else {
-            self.push(store, &mut summary)?;
+            let refused = self.push(store, &mut summary)?;
             self.pull(store, &mut summary)?;
+            refused
+        };
+        match refused {
+            None => Ok(summary),
+            Some(cause) => Err(Error::Refused {
+                cause: Box::new(cause),
+                summary,
+            }),
         }
-        Ok(summary)
     }
 
-    fn push(&mut self, store: &Store, summary: &mut Summary) -> Result<()> {
+    /// Sends everything queued that the server does not refuse. Returns the
+    /// first refusal, if there was one.
+    fn push(&mut self, store: &Store, summary: &mut Summary) -> Result<Option<Error>> {
+        let mut refusals = Refusals::default();
         loop {
-            let changes = store.pending_changes(PUSH_BATCH)?;
+            // Refused changes stay queued and come first: ask for enough to
+            // see past them.
+            let changes: Vec<Change> = store
+                .pending_changes(PUSH_BATCH + refusals.ids.len())?
+                .into_iter()
+                .filter(|change| !refusals.ids.contains(&change.id))
+                .take(PUSH_BATCH)
+                .collect();
             if changes.is_empty() {
-                return Ok(());
+                return Ok(refusals.first);
             }
             let request = PushRequest {
                 changes: changes.clone(),
             };
             let response = match self.with_token(|api, token| api.push(token, &request)) {
                 Ok(response) => response,
-                Err(Error::Rejected { status, .. }) if is_refusal(status) && changes.len() > 1 => {
+                Err(error) if is_refusal(&error) => {
                     // The server applies a push as one transaction, so a refused
                     // batch changed nothing and sending its changes one at a time
                     // is safe: one refused change does not hold back the rest.
-                    self.push_one_by_one(store, &changes, summary)?;
+                    if let [change] = changes.as_slice() {
+                        refusals.add(change, error);
+                    } else {
+                        self.push_one_by_one(store, &changes, summary, &mut refusals)?;
+                    }
                     continue;
                 }
                 Err(error) => return Err(error),
             };
             let settled = settled_of(&changes, &response);
             if settled.is_empty() {
-                return Err(Error::Rejected {
-                    status: 200,
-                    detail: "the server answered none of the changes sent".into(),
-                });
+                return Err(Error::Unanswered);
             }
             store.settle_pushed(&settled)?;
             summary.pushed += settled.len();
@@ -142,14 +163,14 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
     }
 
     /// Sends the changes of a refused batch one by one, each with the id it
-    /// already has. Returns the first refusal, after the others were tried.
+    /// already has. The refused ones are noted in `refusals`.
     fn push_one_by_one(
         &mut self,
         store: &Store,
         changes: &[Change],
         summary: &mut Summary,
+        refusals: &mut Refusals,
     ) -> Result<()> {
-        let mut refused = None;
         for change in changes {
             let request = PushRequest {
                 changes: vec![change.clone()],
@@ -158,22 +179,17 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
                 Ok(response) => {
                     let settled = settled_of(std::slice::from_ref(change), &response);
                     if settled.is_empty() {
-                        refused.get_or_insert(Error::Rejected {
-                            status: 200,
-                            detail: "the server answered none of the changes sent".into(),
-                        });
+                        refusals.add(change, Error::Unanswered);
                         continue;
                     }
                     store.settle_pushed(&settled)?;
                     summary.pushed += settled.len();
                 }
-                Err(Error::Rejected { status, detail }) if is_refusal(status) => {
-                    refused.get_or_insert(Error::Rejected { status, detail });
-                }
+                Err(error) if is_refusal(&error) => refusals.add(change, error),
                 Err(error) => return Err(error),
             }
         }
-        refused.map_or(Ok(()), Err)
+        Ok(())
     }
 
     fn pull(&mut self, store: &Store, summary: &mut Summary) -> Result<()> {
@@ -193,7 +209,9 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
             let page = match self.with_token(|api, token| api.pull(token, since, PULL_PAGE, resync))
             {
                 Ok(page) => page,
-                // Pending changes went out before this pull, so nothing is lost.
+                // Pending changes went out before this pull, or were refused by
+                // the server and are still queued (a resync keeps rows with
+                // changes to send), so nothing is lost.
                 Err(Error::Gone) if !resync => {
                     store.begin_resync()?;
                     resync = true;
@@ -260,9 +278,13 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
 
 impl<A: Api, C: CredentialStore> Engine<A, Guarded<C>> {
     /// Signs in as a new session that replaces `expected`. The running session
-    /// goes on untouched until the server has accepted the login and the store
-    /// has recorded the account; only then does it end and the new token is
-    /// kept.
+    /// goes on untouched until the server has accepted the login. From there
+    /// the sign-in is atomic against a sign-out and against other attempts: no
+    /// other can come between the check and the take-over. A failure before the
+    /// account is recorded, or a failed save of the token that changed no
+    /// account, leaves everything as it was. A failed save after the account
+    /// changed cannot be undone: the running session ends and its token is
+    /// cleared, so that it never syncs another account's store.
     pub fn sign_in(
         api: A,
         credentials: C,
@@ -277,23 +299,60 @@ impl<A: Api, C: CredentialStore> Engine<A, Guarded<C>> {
             .rounds
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if !handover.sessions.is_current(handover.expected) {
-            return Err(Error::NotSignedIn);
-        }
-        store.begin_session(server_url, &request.email)?;
-        let session = handover
+        // No sign-out or other sign-in can come between this check and the take-over.
+        let take_over = handover
             .sessions
-            .begin_after(handover.expected)
+            .take_over(handover.expected, handover.attempt)
             .ok_or(Error::NotSignedIn)?;
+        let mut before = Vec::new();
+        for key in ["server_url", "account", "device_id"] {
+            before.push((key, store.sync_value(key)?));
+        }
+        let reset = store.begin_session(server_url, &request.email, &tokens.device_id)?;
+        if let Err(error) = credentials.save(&tokens.refresh_token) {
+            let undone = !reset && store.restore_sync_values(&before).is_ok();
+            if !undone {
+                // The store now belongs to the new account, which cannot be
+                // undone: the old token must never sync it.
+                credentials.clear().ok();
+                take_over.begin();
+            }
+            return Err(error);
+        }
+        let session = take_over.begin();
         let mut engine = Engine::new(api, handover.sessions.guard(session, credentials));
-        engine.keep(store, &tokens)?;
+        engine.remember(&tokens.access_token, tokens.expires_in);
         Ok((engine, session))
     }
 }
 
 /// Whether the server refused a change itself, rather than being busy or down.
-fn is_refusal(status: u16) -> bool {
-    matches!(status, 400 | 404 | 409 | 413)
+/// The server names the change it refuses ("change 3: ..."); a 400 or 404
+/// without that is a failure of the request (a route that does not exist, a
+/// proxy), not of a change.
+fn is_refusal(error: &Error) -> bool {
+    match error {
+        Error::Rejected { status: 413, .. } => true,
+        Error::Rejected {
+            status: 400 | 404 | 409,
+            detail,
+        } => detail.starts_with("change "),
+        _ => false,
+    }
+}
+
+/// The changes the server refused in this round, which stay queued.
+#[derive(Default)]
+struct Refusals {
+    ids: HashSet<String>,
+    first: Option<Error>,
+}
+
+impl Refusals {
+    fn add(&mut self, change: &Change, error: Error) {
+        self.ids.insert(change.id.clone());
+        self.first.get_or_insert(error);
+    }
 }
 
 /// What the server said about each change it answered.

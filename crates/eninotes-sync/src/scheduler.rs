@@ -54,7 +54,8 @@ pub struct Scheduler {
 
 impl Scheduler {
     /// Starts the thread, which runs `round` at once. `on_round` hears of each
-    /// finished round: the new status and, if it worked, what it did.
+    /// finished round: the new status and what it did, also when a refused
+    /// change made it fail.
     pub fn spawn(
         timing: Timing,
         mut round: impl FnMut() -> Result<Summary> + Send + 'static,
@@ -135,6 +136,7 @@ fn outcome(result: Result<Summary>) -> (Status, Option<Summary>) {
         Ok(summary) => (Status::Synced, Some(summary)),
         Err(Error::Offline(_)) => (Status::Offline, None),
         Err(Error::Unauthorized | Error::NotSignedIn) => (Status::SignedOut, None),
+        Err(Error::Refused { cause, summary }) => (Status::Error(cause.failure()), Some(summary)),
         Err(error) => (Status::Error(error.failure()), None),
     }
 }
