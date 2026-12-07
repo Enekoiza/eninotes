@@ -7,6 +7,7 @@ mod activity;
 mod key;
 mod manage;
 mod read;
+pub(crate) mod remote;
 mod settings;
 mod write;
 

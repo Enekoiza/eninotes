@@ -63,11 +63,13 @@ impl TestApp {
         bootstrap::ensure_account(&test_db.pool, Some(&account))
             .await
             .expect("create the account");
-        let router = eninotes_server::app(AppState::new(test_db.pool.clone(), JWT_SECRET));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind a port");
-        let address = format!("http://{}", listener.local_addr().expect("address"));
+        let listening = listener.local_addr().expect("address");
+        let state = AppState::new(test_db.pool.clone(), JWT_SECRET).with_remote_mcp(listening);
+        let router = eninotes_server::app(state);
+        let address = format!("http://{listening}");
         let app = Self {
             db: test_db,
             client: reqwest::Client::new(),

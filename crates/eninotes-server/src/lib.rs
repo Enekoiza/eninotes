@@ -32,6 +32,8 @@ pub struct AppState {
     pub(crate) pool: MySqlPool,
     pub(crate) keys: auth::Keys,
     pub(crate) hashing: Arc<auth::Gate>,
+    /// Set when `/mcp` is served.
+    pub(crate) loopback: Option<mcp::remote::Loopback>,
 }
 
 impl AppState {
@@ -40,7 +42,15 @@ impl AppState {
             pool,
             keys: auth::Keys::new(jwt_secret),
             hashing: Arc::new(auth::Gate::new(PASSWORD_CHECKS_AT_ONCE)),
+            loopback: None,
         }
+    }
+
+    /// Serves the remote MCP server too. `listen` is the address the app will
+    /// be served on, where its tools call back.
+    pub fn with_remote_mcp(mut self, listen: SocketAddr) -> Self {
+        self.loopback = Some(mcp::remote::Loopback::new(listen));
+        self
     }
 }
 
@@ -95,6 +105,7 @@ pub fn app(state: AppState) -> Router {
     let document = Json(api);
     router
         .merge(auth)
+        .merge(mcp::remote::routes())
         .route("/v1/openapi.json", get(move || async move { document }))
         .with_state(state)
 }
