@@ -38,6 +38,7 @@ async fn documents_every_endpoint() {
             "/v1/mcp/activity",
             "/v1/mcp/capabilities",
             "/v1/mcp/key",
+            "/v1/mcp/remote-key",
             "/v1/mcp/settings",
             "/v1/notebooks",
             "/v1/notes",

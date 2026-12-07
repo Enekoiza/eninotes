@@ -92,6 +92,9 @@ pub struct McpStatus {
     pub enabled: bool,
     /// The last characters of the key, to tell keys apart.
     pub key_hint: Option<String>,
+    /// The same for the key of the claude.ai connector; `null` if there is none.
+    #[serde(default)]
+    pub remote_key_hint: Option<String>,
     pub settings: McpSettings,
 }
 

@@ -18,7 +18,10 @@ use eninotes_proto::{
 use sqlx::{MySql, MySqlConnection, Transaction};
 use uuid::Uuid;
 
-use super::{access, activity, key::McpClient};
+use super::{
+    access, activity,
+    key::{KeyKind, McpClient},
+};
 use crate::{
     AppState, clock,
     error::{
@@ -142,12 +145,17 @@ impl Write {
 /// waits for one in progress, and holds the key until the write commits, so a
 /// rotation cannot pass it.
 async fn author(tx: &mut MySqlConnection, client: &McpClient) -> Result<String, ApiError> {
-    let current: Option<i32> =
-        sqlx::query_scalar("SELECT 1 FROM mcp_keys WHERE user_id = ? AND id = ? FOR SHARE")
-            .bind(&client.user)
-            .bind(&client.key_id)
-            .fetch_optional(tx)
-            .await?;
+    // Only the table of this key is locked, so a write with one key never holds
+    // back the rotation of the other.
+    let check = match client.kind {
+        KeyKind::Local => "SELECT 1 FROM mcp_keys WHERE user_id = ? AND id = ? FOR SHARE",
+        KeyKind::Remote => "SELECT 1 FROM mcp_remote_keys WHERE user_id = ? AND id = ? FOR SHARE",
+    };
+    let current: Option<i32> = sqlx::query_scalar(check)
+        .bind(&client.user)
+        .bind(&client.key_id)
+        .fetch_optional(tx)
+        .await?;
     current
         .map(|_| client.key_id.clone())
         .ok_or_else(ApiError::unauthorized)

@@ -108,9 +108,18 @@ impl TestApp {
 
     /// Generates (or rotates) the MCP API key.
     pub async fn mcp_key(&self, token: &str) -> String {
+        self.new_key("/v1/mcp/key", token).await
+    }
+
+    /// Generates (or rotates) the key of the claude.ai connector.
+    pub async fn mcp_remote_key(&self, token: &str) -> String {
+        self.new_key("/v1/mcp/remote-key", token).await
+    }
+
+    async fn new_key(&self, path: &str, token: &str) -> String {
         let response = self
             .client
-            .post(self.url("/v1/mcp/key"))
+            .post(self.url(path))
             .bearer_auth(token)
             .send()
             .await

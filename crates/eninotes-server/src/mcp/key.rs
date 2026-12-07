@@ -17,10 +17,20 @@ use crate::{
 /// The prefix that tells a key apart from other secrets.
 pub(super) const PREFIX: &str = "enk_";
 
-/// A request made with the current key.
+/// Which of the account's keys a request carries.
+#[derive(Clone, Copy)]
+pub(super) enum KeyKind {
+    /// The one the local MCP server uses.
+    Local,
+    /// The one of the claude.ai connector.
+    Remote,
+}
+
+/// A request made with a current key.
 pub(super) struct McpClient {
     pub user: String,
-    /// The `mcp_keys.id` of the key the request was made with.
+    pub kind: KeyKind,
+    /// The id of the key the request was made with.
     pub key_id: String,
 }
 
@@ -39,13 +49,22 @@ impl FromRequestParts<AppState> for McpClient {
             .filter(|key| key.starts_with(PREFIX))
             .ok_or_else(ApiError::unauthorized)?;
         // Looked up on every request, so a revoked key stops at once.
-        let (user, key_id): (String, String) =
-            sqlx::query_as("SELECT user_id, id FROM mcp_keys WHERE key_hash = ?")
-                .bind(hash_token(key).as_slice())
-                .fetch_optional(&state.pool)
-                .await?
-                .ok_or_else(ApiError::unauthorized)?;
-        Ok(Self { user, key_id })
+        let hash = hash_token(key);
+        let (user, key_id, remote): (String, String, i64) = sqlx::query_as(
+            "SELECT user_id, id, 0 FROM mcp_keys WHERE key_hash = ? \
+             UNION ALL SELECT user_id, id, 1 FROM mcp_remote_keys WHERE key_hash = ?",
+        )
+        .bind(hash.as_slice())
+        .bind(hash.as_slice())
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(ApiError::unauthorized)?;
+        let kind = if remote == 0 {
+            KeyKind::Local
+        } else {
+            KeyKind::Remote
+        };
+        Ok(Self { user, kind, key_id })
     }
 }
 

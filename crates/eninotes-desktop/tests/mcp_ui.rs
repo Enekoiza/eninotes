@@ -126,6 +126,7 @@ impl SyncService for Fake {
                     status: McpStatus {
                         enabled: s.hint.is_some(),
                         key_hint: s.hint.clone(),
+                        remote_key_hint: None,
                         settings: s.settings.clone(),
                     },
                     activity: s.activity.clone(),
