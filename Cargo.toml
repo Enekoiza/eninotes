@@ -3,6 +3,6 @@ resolver = "3"
 members = ["crates/eninotes-core", "crates/eninotes-desktop", "crates/eninotes-proto", "crates/eninotes-server", "crates/eninotes-store", "crates/eninotes-sync"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.95"
