@@ -274,3 +274,45 @@ async fn notes_keep_the_size_of_their_text() {
     assert_eq!(edited.status().as_u16(), 200);
     assert_eq!(size().await, 7);
 }
+
+#[tokio::test]
+async fn pull_reports_the_origin_and_a_desktop_edit_keeps_it() {
+    let app = TestApp::start().await;
+    let seeded = app.seed().await;
+    let note = serde_json::json!({ "body": "de claude" });
+    let created: serde_json::Value = app
+        .mcp_post(&seeded.key, "/v1/notes", &note)
+        .await
+        .json()
+        .await
+        .unwrap();
+    let find = async |id: &str| -> serde_json::Value {
+        let page: serde_json::Value = app
+            .pull(&seeded.token, "since=0")
+            .await
+            .json()
+            .await
+            .unwrap();
+        let notes = page["notes"].as_array().unwrap();
+        notes.iter().find(|n| n["id"] == id).unwrap().clone()
+    };
+    let id = created["id"].as_str().unwrap();
+    let before = find(id).await;
+    assert_eq!(before["origin"], "mcp");
+    assert_eq!(find(&seeded.shopping).await["origin"], "desktop");
+
+    let edit = common::edit_change(
+        "note",
+        id,
+        before["rev"].as_i64().unwrap(),
+        serde_json::json!([{ "group": "content", "title": "mía", "body": "texto" }]),
+    );
+    assert_eq!(
+        app.push(&seeded.token, &[edit]).await.status().as_u16(),
+        200
+    );
+
+    let after = find(id).await;
+    assert_eq!(after["body"], "texto");
+    assert_eq!(after["origin"], "mcp");
+}

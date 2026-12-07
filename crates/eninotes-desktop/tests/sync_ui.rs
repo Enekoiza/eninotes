@@ -320,6 +320,7 @@ fn note_row(
         body: "cuerpo".into(),
         position: "80".into(),
         pinned: false,
+        origin: "desktop".into(),
         created_at: WHEN.into(),
         updated_at: WHEN.into(),
         deleted_at: None,

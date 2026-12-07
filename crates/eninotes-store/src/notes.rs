@@ -22,7 +22,7 @@ impl Store {
     pub fn notes(&self, notebook: Uuid) -> Result<Vec<Note>> {
         self.run(async {
             let rows = sqlx::query(
-                "SELECT id, notebook_id, position, title, body, pinned, updated_at FROM notes
+                "SELECT id, notebook_id, position, title, body, pinned, origin, updated_at FROM notes
                  WHERE notebook_id = ? AND deleted_at IS NULL
                  ORDER BY pinned DESC, position, id",
             )
@@ -290,13 +290,14 @@ async fn insert_on_top(
         title: title.to_owned(),
         body: body.to_owned(),
         pinned: false,
+        from_mcp: false,
         updated_at: now.to_owned(),
     })
 }
 
 async fn find(db: &mut SqliteConnection, id: Uuid) -> Result<Note> {
     let row = sqlx::query(
-        "SELECT id, notebook_id, position, title, body, pinned, updated_at FROM notes
+        "SELECT id, notebook_id, position, title, body, pinned, origin, updated_at FROM notes
          WHERE id = ? AND deleted_at IS NULL",
     )
     .bind(id.to_string())
@@ -342,6 +343,7 @@ pub(super) fn note(row: &SqliteRow) -> Result<Note> {
         title: row.try_get("title")?,
         body: row.try_get("body")?,
         pinned: row.try_get("pinned")?,
+        from_mcp: row.try_get::<String, _>("origin")? == "mcp",
         updated_at: row.try_get("updated_at")?,
     })
 }

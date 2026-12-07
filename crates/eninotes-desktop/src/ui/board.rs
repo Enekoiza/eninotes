@@ -99,6 +99,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             response.dnd_set_drag_payload(id);
         }
         let pinned = note.pinned;
+        let from_mcp = note.from_mcp;
         response.context_menu(|ui| {
             let pin = if pinned { strings::UNPIN } else { strings::PIN };
             if ui.button(pin).clicked() {
@@ -134,6 +135,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 let mark = Rect::from_center_size(centre, Vec2::splat(8.0));
                 let mark = ui.interact(mark, Id::unique((id, "pinned")), Sense::hover());
                 mark.widget_info(|| WidgetInfo::labeled(Role::Label, true, strings::PINNED));
+            }
+            if from_mcp {
+                badge(ui, id, rect);
             }
             if dragged == Some(id) {
                 let veil = ui.visuals().panel_fill.gamma_multiply(0.6);
@@ -193,6 +197,19 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.ctx().request_repaint();
         }
     }
+}
+
+/// Marks a card written with Claude (FR-NT-09), opposite the modification time.
+fn badge(ui: &Ui, id: Uuid, card: Rect) {
+    let text = ui.painter().text(
+        card.right_bottom() - Vec2::splat(PADDING),
+        Align2::RIGHT_BOTTOM,
+        strings::FROM_CLAUDE_BADGE,
+        FontId::proportional(SMALL_TEXT),
+        ui.visuals().selection.stroke.color,
+    );
+    let mark = ui.interact(text, Id::unique((id, "from-mcp")), Sense::hover());
+    mark.widget_info(|| WidgetInfo::labeled(Role::Label, true, strings::FROM_CLAUDE));
 }
 
 /// The dragged card, floating under the pointer above everything else.

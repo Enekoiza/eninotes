@@ -83,6 +83,9 @@ pub const BODY_FULL: &str = "La nota ha llegado al límite de 1 MB: no cabe ese 
 pub const PIN: &str = "Fijar";
 pub const UNPIN: &str = "Dejar de fijar";
 pub const PINNED: &str = "Fijada";
+pub const FROM_CLAUDE: &str = "Escrita con Claude";
+/// What the badge itself shows.
+pub const FROM_CLAUDE_BADGE: &str = "Claude";
 pub const DUPLICATE: &str = "Duplicar";
 pub const SEARCH: &str = "Buscar";
 pub const ONLY_THIS_NOTEBOOK: &str = "Solo en esta libreta";
