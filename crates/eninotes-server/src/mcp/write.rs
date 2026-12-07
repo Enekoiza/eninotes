@@ -136,12 +136,17 @@ impl Write {
     }
 }
 
-async fn author(tx: &mut MySqlConnection, user: &str) -> Result<String, ApiError> {
-    // Gone if the key was revoked while this request waited for its turn.
-    sqlx::query_scalar("SELECT id FROM mcp_keys WHERE user_id = ?")
-        .bind(user)
-        .fetch_optional(tx)
-        .await?
+/// The key's id, once it is known to be still the current key: it may have been
+/// revoked or rotated while this request waited for its turn.
+async fn author(tx: &mut MySqlConnection, client: &McpClient) -> Result<String, ApiError> {
+    let current: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM mcp_keys WHERE user_id = ? AND id = ?")
+            .bind(&client.user)
+            .bind(&client.key_id)
+            .fetch_optional(tx)
+            .await?;
+    current
+        .map(|_| client.key_id.clone())
         .ok_or_else(ApiError::unauthorized)
 }
 
@@ -197,7 +202,7 @@ pub(super) async fn create_note(
     check_body(&request.body)?;
     let bytes = request.body.len();
     let mut write = begin(&state, &client.user, McpTool::CreateNote, bytes).await?;
-    let author = author(&mut write.tx, &client.user).await?;
+    let author = author(&mut write.tx, &client).await?;
     let notebook = target(
         &mut write.tx,
         &client.user,
@@ -255,7 +260,7 @@ pub(super) async fn create_note(
         Json(McpWritten {
             id,
             notebook_id: notebook,
-            title: request.title,
+            title: Some(request.title),
         }),
     ))
 }
@@ -284,7 +289,7 @@ pub(super) async fn edit_note(
     };
     let sent = request.append.as_ref().or(request.body.as_ref());
     let mut write = begin(&state, &client.user, tool, sent.map_or(0, String::len)).await?;
-    let author = author(&mut write.tx, &client.user).await?;
+    let author = author(&mut write.tx, &client).await?;
     let (id, notebook, title, body): (String, String, String, String) = sqlx::query_as(
         "SELECT id, notebook_id, title, body FROM notes
          WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE",
@@ -299,6 +304,7 @@ pub(super) async fn edit_note(
         Some(text) => appended(&body, text),
         None => request.body.unwrap_or(body),
     };
+    let sent_title = request.title.is_some();
     let title = request.title.unwrap_or(title);
     check_title(&title)?;
     check_body(&body)?;
@@ -318,11 +324,12 @@ pub(super) async fn edit_note(
     .bind(&id)
     .execute(&mut *write.tx)
     .await?;
+    let title_shown = sent_title || access::can_read(&write.settings, &notebook);
     write.finish(&client.user, tool, Some(&id), &title).await?;
     Ok(Json(McpWritten {
         id,
         notebook_id: notebook,
-        title,
+        title: title_shown.then_some(title),
     }))
 }
 
@@ -343,7 +350,7 @@ pub(super) async fn create_notebook(
     let name =
         validate_name(&request.name).map_err(|_| bad("`name` must have 1 to 100 characters"))?;
     let mut write = begin(&state, &client.user, McpTool::CreateNotebook, name.len()).await?;
-    let author = author(&mut write.tx, &client.user).await?;
+    let author = author(&mut write.tx, &client).await?;
     let last: Option<String> = sqlx::query_scalar(
         "SELECT position FROM notebooks WHERE user_id = ? AND deleted_at IS NULL
          ORDER BY position DESC LIMIT 1",

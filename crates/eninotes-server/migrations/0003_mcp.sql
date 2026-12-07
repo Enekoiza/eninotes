@@ -43,5 +43,7 @@ CREATE TABLE mcp_activity (
     -- The note's title, or the new notebook's name.
     title VARCHAR(200) NOT NULL,
     INDEX mcp_activity_user (user_id, at),
+    -- For the purge, which deletes by age alone.
+    INDEX mcp_activity_at (at),
     FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 ) DEFAULT CHARSET = utf8mb4;

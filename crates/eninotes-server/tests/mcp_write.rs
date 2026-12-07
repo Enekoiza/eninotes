@@ -259,3 +259,72 @@ async fn there_is_no_delete() {
     assert_eq!(note.status().as_u16(), 405);
     assert_eq!(notebooks.status().as_u16(), 405);
 }
+
+#[tokio::test]
+async fn a_write_waiting_while_the_key_is_rotated_is_refused() {
+    let app = TestApp::start().await;
+    let Seeded { token, key, .. } = app.seed().await;
+    let user: String = sqlx::query_scalar("SELECT id FROM users")
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+    let mut tx = app.db.pool.begin().await.unwrap();
+    sqlx::query("SELECT rev FROM rev_counter WHERE user_id = ? FOR UPDATE")
+        .bind(&user)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+
+    // The key is rotated after the write was let in and before its turn comes.
+    let note = json!({ "title": "Tarde", "body": "x" });
+    let (response, ()) = tokio::join!(app.mcp_post(&key, "/v1/notes", &note), async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        app.mcp_key(&token).await;
+        tx.rollback().await.unwrap();
+    });
+
+    assert_eq!(response.status().as_u16(), 401);
+    let notes = pulled(&app, &token).await["notes"].clone();
+    assert!(
+        !notes
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["title"] == "Tarde")
+    );
+}
+
+#[tokio::test]
+async fn the_title_of_an_unreadable_note_is_not_returned() {
+    let app = TestApp::start().await;
+    let Seeded {
+        token,
+        key,
+        work,
+        report,
+        ..
+    } = app.seed().await;
+    app.restrict(&token, &work, false, true).await;
+    let path = format!("/v1/notes/{report}");
+
+    let appended = written(app.mcp_patch(&key, &path, &json!({ "append": "z" })).await).await;
+    app.set_tools(&token, &["update_note"]).await;
+    let renamed = written(
+        app.mcp_patch(&key, &path, &json!({ "title": "Nuevo" }))
+            .await,
+    )
+    .await;
+    let replaced = written(app.mcp_patch(&key, &path, &json!({ "body": "otro" })).await).await;
+
+    assert!(appended.get("title").is_none(), "{appended}");
+    assert_eq!(renamed["title"], "Nuevo");
+    assert!(replaced.get("title").is_none(), "{replaced}");
+    let activity: Value = app
+        .get("/v1/mcp/activity", Some(&token))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(activity[0]["title"], "Nuevo");
+    assert_eq!(activity[2]["title"], "Informe");
+}

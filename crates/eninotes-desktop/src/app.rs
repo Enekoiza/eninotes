@@ -491,6 +491,7 @@ impl App {
         if let Some(sync) = self.sync.as_mut() {
             sync.sign_out();
         }
+        self.forget_mcp();
     }
 
     /// Reads the notebooks and the current board again.

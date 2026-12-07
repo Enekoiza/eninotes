@@ -38,6 +38,9 @@ struct Server {
     activity: Vec<McpActivity>,
     requests: Vec<McpRequest>,
     pending: Option<Result<McpReply, McpError>>,
+    /// While set, answers wait in `held` until released.
+    hold: bool,
+    held: Option<Result<McpReply, McpError>>,
 }
 
 #[derive(Clone, Default)]
@@ -68,7 +71,9 @@ impl SyncService for Fake {
     fn poll_sign_in(&mut self) -> Option<Result<(), SignInError>> {
         None
     }
-    fn sign_out(&mut self) {}
+    fn sign_out(&mut self) {
+        self.with(|s| s.signed_out = true);
+    }
     fn take_updates(&self) -> bool {
         false
     }
@@ -88,7 +93,7 @@ impl SyncService for Fake {
                 McpRequest::Revoke => s.hint = None,
                 McpRequest::Save(settings) => s.settings = settings,
             }
-            s.pending = Some(match s.fails {
+            let reply = match s.fails {
                 Some(error) => Err(error()),
                 None => Ok(McpReply {
                     new_key,
@@ -99,7 +104,12 @@ impl SyncService for Fake {
                     },
                     activity: s.activity.clone(),
                 }),
-            });
+            };
+            if s.hold {
+                s.held = Some(reply);
+            } else {
+                s.pending = Some(reply);
+            }
         });
     }
     fn poll_manage(&mut self) -> Option<Result<McpReply, McpError>> {
@@ -120,6 +130,14 @@ impl McpKeyStore for Keys {
     fn clear(&self) -> eninotes_sync::Result<()> {
         self.0.clear()
     }
+}
+
+/// Lets the answer that was held back arrive.
+fn release(fake: &Fake) {
+    fake.with(|s| {
+        s.hold = false;
+        s.pending = s.held.take();
+    });
 }
 
 fn stored(keys: &Keys) -> Option<String> {
@@ -346,4 +364,70 @@ fn explains_when_signed_out_or_offline() {
     click(&mut ui, strings::MCP_RELOAD);
     assert!(ui.query_by_label(strings::MCP_ENABLE).is_some());
     assert!(ui.query_by_label(strings::SIGN_IN_OFFLINE).is_none());
+}
+
+#[test]
+fn a_key_made_while_away_is_shown_once_on_return() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let mut ui = open(&fake, &keys);
+
+    fake.with(|s| s.hold = true);
+    click(&mut ui, strings::MCP_ENABLE);
+    click(&mut ui, strings::TRASH);
+    release(&fake);
+    ui.run();
+    assert_eq!(stored(&keys), Some(key("beef")));
+
+    click(&mut ui, strings::MCP);
+    assert!(ui.query_by_label(&key("beef")).is_some());
+
+    click(&mut ui, strings::TRASH);
+    click(&mut ui, strings::MCP);
+    assert!(ui.query_by_label(&key("beef")).is_none());
+}
+
+#[test]
+fn signing_out_forgets_the_key_on_this_pc() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let mut ui = open(&fake, &keys);
+    click(&mut ui, strings::MCP_ENABLE);
+    assert!(stored(&keys).is_some());
+
+    click(&mut ui, strings::SIGN_OUT);
+
+    assert_eq!(stored(&keys), None);
+}
+
+#[test]
+fn an_answer_arriving_after_sign_out_is_ignored() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let mut ui = open(&fake, &keys);
+
+    fake.with(|s| s.hold = true);
+    click(&mut ui, strings::MCP_ENABLE);
+    click(&mut ui, strings::SIGN_OUT);
+    fake.with(|s| s.signed_out = false);
+    release(&fake);
+    ui.run();
+
+    assert_eq!(stored(&keys), None);
+    click(&mut ui, strings::MCP);
+    assert!(ui.query_by_label(&key("beef")).is_none());
+}
+
+#[test]
+fn an_unseen_key_is_dropped_on_sign_out() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let mut ui = open(&fake, &keys);
+
+    fake.with(|s| s.hold = true);
+    click(&mut ui, strings::MCP_ENABLE);
+    click(&mut ui, strings::TRASH);
+    release(&fake);
+    ui.run();
+    click(&mut ui, strings::SIGN_OUT);
+    fake.with(|s| s.signed_out = false);
+    click(&mut ui, strings::MCP);
+
+    assert!(ui.query_by_label(&key("beef")).is_none());
 }

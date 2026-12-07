@@ -126,3 +126,21 @@ async fn settings_out_of_range_are_refused() {
         assert_eq!(response.status().as_u16(), 400, "{field}");
     }
 }
+
+#[tokio::test]
+async fn a_tool_from_a_newer_release_is_ignored() {
+    let app = TestApp::start().await;
+    let token = app.login("PC").await.access_token;
+    let key = app.mcp_key(&token).await;
+    app.set_tools(&token, &["list_notebooks"]).await;
+    sqlx::query("UPDATE mcp_settings SET tools = ?")
+        .bind(r#"["list_notebooks","delete_everything"]"#)
+        .execute(&app.db.pool)
+        .await
+        .unwrap();
+
+    let status = app.mcp_status(&token).await;
+
+    assert_eq!(status["settings"]["tools"], json!(["list_notebooks"]));
+    assert_eq!(app.capabilities(&key).await, 200);
+}

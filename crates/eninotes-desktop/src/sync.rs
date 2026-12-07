@@ -364,6 +364,7 @@ impl SyncService for LiveSync {
 
     fn sign_out(&mut self) {
         self.attempt = None;
+        self.managing = None;
         self.ready = None;
         self.scheduler = None;
         self.url = None;

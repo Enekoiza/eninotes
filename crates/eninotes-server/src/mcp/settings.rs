@@ -2,7 +2,7 @@
 
 use axum::http::StatusCode;
 use eninotes_core::note::MAX_BODY_BYTES;
-use eninotes_proto::{McpSettings, NotebookAccess};
+use eninotes_proto::{McpSettings, McpTool, NotebookAccess};
 use sqlx::MySqlConnection;
 use uuid::Uuid;
 
@@ -37,8 +37,13 @@ pub(super) async fn load(
     .bind(user)
     .fetch_all(&mut *connection)
     .await?;
+    let names: Vec<String> = serde_json::from_str(&tools).map_err(ApiError::internal)?;
     Ok(McpSettings {
-        tools: serde_json::from_str(&tools).map_err(ApiError::internal)?,
+        // A tool a newer release added is left out after a rollback.
+        tools: names
+            .iter()
+            .filter_map(|name| McpTool::ALL.into_iter().find(|tool| tool.name() == name))
+            .collect(),
         default_notebook_id,
         restrictions: restrictions
             .into_iter()

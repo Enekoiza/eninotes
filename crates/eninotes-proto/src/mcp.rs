@@ -173,7 +173,10 @@ pub struct McpNoteEdit {
 pub struct McpWritten {
     pub id: String,
     pub notebook_id: String,
-    pub title: String,
+    /// The note's title: absent when the key cannot read the notebook and did
+    /// not send a new title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

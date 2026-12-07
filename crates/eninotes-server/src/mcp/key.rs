@@ -20,6 +20,8 @@ pub(super) const PREFIX: &str = "enk_";
 /// A request made with the current key.
 pub(super) struct McpClient {
     pub user: String,
+    /// The `mcp_keys.id` of the key the request was made with.
+    pub key_id: String,
 }
 
 impl FromRequestParts<AppState> for McpClient {
@@ -37,12 +39,13 @@ impl FromRequestParts<AppState> for McpClient {
             .filter(|key| key.starts_with(PREFIX))
             .ok_or_else(ApiError::unauthorized)?;
         // Looked up on every request, so a revoked key stops at once.
-        let user: String = sqlx::query_scalar("SELECT user_id FROM mcp_keys WHERE key_hash = ?")
-            .bind(hash_token(key).as_slice())
-            .fetch_optional(&state.pool)
-            .await?
-            .ok_or_else(ApiError::unauthorized)?;
-        Ok(Self { user })
+        let (user, key_id): (String, String) =
+            sqlx::query_as("SELECT user_id, id FROM mcp_keys WHERE key_hash = ?")
+                .bind(hash_token(key).as_slice())
+                .fetch_optional(&state.pool)
+                .await?
+                .ok_or_else(ApiError::unauthorized)?;
+        Ok(Self { user, key_id })
     }
 }
 

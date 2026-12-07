@@ -24,6 +24,9 @@ pub(crate) struct Setup {
     /// A request is on its way: another one would lose its answer, which may
     /// be the only sight of a new key.
     pub waiting: bool,
+    /// A key that arrived while the screen was closed, kept until the screen
+    /// shows it.
+    unseen_key: Option<String>,
 }
 
 /// The screen, while it is on show.
@@ -31,7 +34,7 @@ pub(crate) struct Setup {
 pub(crate) struct Screen {
     /// What the server said, once it has.
     pub view: Option<View>,
-    /// A key just generated: shown until the screen is left.
+    /// A key just generated: shown until the screen is left after showing it.
     pub new_key: Option<String>,
     /// What is typed in the field for an existing key.
     pub pasted: String,
@@ -115,6 +118,7 @@ impl App {
             keys,
             server_binary,
             waiting: false,
+            unseen_key: None,
         });
         self
     }
@@ -122,8 +126,30 @@ impl App {
     pub(crate) fn show_mcp(&mut self) {
         self.query.clear();
         self.trash = None;
-        self.mcp = Some(Screen::default());
+        let new_key = self
+            .mcp_setup
+            .as_mut()
+            .and_then(|setup| setup.unseen_key.take());
+        self.mcp = Some(Screen {
+            new_key,
+            ..Screen::default()
+        });
         self.mcp_request(McpRequest::Load);
+    }
+
+    /// Signing out ends the integration on this PC: the key leaves the
+    /// Credential Manager, and an answer still on its way is ignored.
+    pub(crate) fn forget_mcp(&mut self) {
+        if let Some(setup) = &mut self.mcp_setup {
+            setup.waiting = false;
+            setup.unseen_key = None;
+            if let Err(error) = setup.keys.clear() {
+                eprintln!("cannot forget the MCP key: {error}");
+            }
+        }
+        if let Some(screen) = &mut self.mcp {
+            *screen = Screen::default();
+        }
     }
 
     pub(crate) fn mcp_request(&mut self, request: McpRequest) {
@@ -187,6 +213,15 @@ impl App {
         };
         let here = self.holds_current_key(&status);
         let Some(screen) = &mut self.mcp else {
+            if let Some(setup) = &mut self.mcp_setup {
+                if !status.enabled {
+                    setup.unseen_key = None;
+                }
+                // The only sight of the key: kept until the screen shows it.
+                if new_key.is_some() {
+                    setup.unseen_key = new_key;
+                }
+            }
             return;
         };
         if !status.enabled {
