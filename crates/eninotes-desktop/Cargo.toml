@@ -23,3 +23,15 @@ uuid = "1.29.3"
 [dev-dependencies]
 egui_kittest = "0.38.0"
 tempfile = "3.27.0"
+
+[package.metadata.packager]
+productName = "Eninotes"
+identifier = "com.enizama.eninotes"
+publisher = "Eneko Martin"
+description = "Notas en tarjetas con sincronización propia."
+formats = ["wix"]
+icons = ["assets/icon.ico"]
+beforePackagingCommand = "cargo build --release --locked -p eninotes-desktop"
+
+[package.metadata.packager.wix]
+languages = ["es-ES"]

@@ -1,0 +1,55 @@
+name: Release
+
+# Pushing a tag such as v0.2.0 builds the Windows installer, signs it for the
+# updater and publishes both on a GitHub release. See packaging/README.md.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup update stable && rustup default stable
+
+      - name: The tag matches the app version
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'eninotes-desktop' | ForEach-Object version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) {
+            throw "The tag is $env:GITHUB_REF_NAME but eninotes-desktop is $version"
+          }
+
+      - run: cargo install cargo-packager --locked --version 0.11.8
+
+      - name: Build and sign the installer
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
+        run: cargo packager --release
+
+      - name: Write the update manifest
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem target/release -Filter *.msi | Select-Object -First 1
+          if (-not $msi) { throw 'No installer was built' }
+          ./packaging/make-latest-json.ps1 -Msi $msi.FullName -Tag $env:GITHUB_REF_NAME `
+            -Repo $env:GITHUB_REPOSITORY -Out target/release/latest.json
+          Get-Content target/release/latest.json
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $msi = Get-ChildItem target/release -Filter *.msi | Select-Object -First 1
+          gh release create $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY `
+            --title $env:GITHUB_REF_NAME --generate-notes `
+            $msi.FullName "$($msi.FullName).sig" target/release/latest.json
