@@ -41,6 +41,12 @@ struct Server {
     /// While set, answers wait in `held` until released.
     hold: bool,
     held: Option<Result<McpReply, McpError>>,
+    /// The session ran out: the status bar offers to sign in again.
+    expired: bool,
+    /// While set, a sign-in does not finish.
+    sign_in_hold: bool,
+    sign_in_error: Option<fn() -> SignInError>,
+    sign_in_outcome: Option<Result<(), SignInError>>,
 }
 
 #[derive(Clone, Default)]
@@ -60,16 +66,36 @@ impl Fake {
 
 impl SyncService for Fake {
     fn status(&self) -> Status {
-        Status::Synced
+        if self.with(|s| s.expired) {
+            Status::SignedOut
+        } else {
+            Status::Synced
+        }
     }
     fn is_signed_in(&self) -> bool {
         self.with(|s| !s.signed_out)
     }
     fn sync_now(&self) {}
     fn local_change(&self) {}
-    fn sign_in(&mut self, _request: &SignIn) {}
+    fn sign_in(&mut self, _request: &SignIn) {
+        self.with(|s| {
+            s.sign_in_outcome = Some(match s.sign_in_error {
+                Some(error) => Err(error()),
+                None => Ok(()),
+            });
+        });
+    }
     fn poll_sign_in(&mut self) -> Option<Result<(), SignInError>> {
-        None
+        self.with(|s| {
+            if s.sign_in_hold {
+                return None;
+            }
+            let outcome = s.sign_in_outcome.take();
+            if matches!(outcome, Some(Ok(()))) {
+                s.expired = false;
+            }
+            outcome
+        })
     }
     fn sign_out(&mut self) {
         self.with(|s| s.signed_out = true);
@@ -427,6 +453,126 @@ fn an_unseen_key_is_dropped_on_sign_out() {
     ui.run();
     click(&mut ui, strings::SIGN_OUT);
     fake.with(|s| s.signed_out = false);
+    click(&mut ui, strings::MCP);
+
+    assert!(ui.query_by_label(&key("beef")).is_none());
+}
+
+const EMAIL: &str = "yo@example.com";
+
+/// The screen of a PC signed in as `EMAIL` on `URL`.
+fn open_signed_in(fake: &Fake, keys: &Keys) -> UiTest {
+    let test = TestStore::new();
+    test.store.begin_session(URL, EMAIL, "device-a").unwrap();
+    open_on(test, fake, keys)
+}
+
+/// The session runs out, and the next sign-in waits to be released.
+fn expire(ui: &mut UiTest, fake: &Fake) {
+    fake.with(|s| {
+        s.expired = true;
+        s.sign_in_hold = true;
+    });
+    ui.run();
+}
+
+/// The text box under a label: the label itself is shown above it.
+fn type_into(ui: &mut UiTest, field: &str, text: &str) {
+    ui.get_all_by_label(field).last().unwrap().focus();
+    ui.run();
+    ui.get_all_by_label(field).last().unwrap().type_text(text);
+    ui.run();
+}
+
+fn sign_in_as(ui: &mut UiTest, url: &str, email: &str) {
+    click(ui, strings::SIGN_IN);
+    type_into(ui, strings::SERVER_URL, url);
+    type_into(ui, strings::EMAIL, email);
+    type_into(ui, strings::PASSWORD, "secreto");
+    type_into(ui, strings::DEVICE_NAME, "Portátil");
+    click(ui, strings::SIGN_IN_BUTTON);
+}
+
+/// What the sign-in thread records before it answers.
+fn commit_sign_in(ui: &UiTest, url: &str, email: &str) {
+    ui.state()
+        .store()
+        .begin_session(url, email, "device-b")
+        .unwrap();
+}
+
+fn finish_sign_in(ui: &mut UiTest, fake: &Fake) {
+    fake.with(|s| s.sign_in_hold = false);
+    ui.run();
+}
+
+#[test]
+fn signing_in_to_another_account_or_server_forgets_the_key() {
+    for (url, email) in [
+        (URL, "otra@example.com"),
+        ("https://otro.example.com", EMAIL),
+    ] {
+        let (fake, keys) = (Fake::default(), Keys::default());
+        let mut ui = open_signed_in(&fake, &keys);
+        click(&mut ui, strings::MCP_ENABLE);
+        expire(&mut ui, &fake);
+
+        sign_in_as(&mut ui, url, email);
+        // Already gone while the attempt is running.
+        assert_eq!(stored(&keys), None, "{url} {email}");
+        commit_sign_in(&ui, url, email);
+        finish_sign_in(&mut ui, &fake);
+
+        assert_eq!(stored(&keys), None, "{url} {email}");
+        click(&mut ui, strings::MCP);
+        assert!(ui.query_by_label(&key("beef")).is_none());
+    }
+}
+
+#[test]
+fn signing_in_again_to_the_same_account_keeps_the_key() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let mut ui = open_signed_in(&fake, &keys);
+    click(&mut ui, strings::MCP_ENABLE);
+    expire(&mut ui, &fake);
+
+    sign_in_as(&mut ui, "https://notas.example.com/", " YO@example.com ");
+    assert_eq!(stored(&keys), Some(key("beef")));
+    commit_sign_in(&ui, URL, "YO@example.com");
+    finish_sign_in(&mut ui, &fake);
+
+    assert_eq!(stored(&keys), Some(key("beef")));
+}
+
+#[test]
+fn a_failed_sign_in_to_another_account_gives_the_key_back() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let mut ui = open_signed_in(&fake, &keys);
+    click(&mut ui, strings::MCP_ENABLE);
+    expire(&mut ui, &fake);
+    fake.with(|s| s.sign_in_error = Some(|| SignInError::Rejected));
+
+    sign_in_as(&mut ui, URL, "otra@example.com");
+    assert_eq!(stored(&keys), None);
+    finish_sign_in(&mut ui, &fake);
+
+    assert_eq!(stored(&keys), Some(key("beef")));
+}
+
+#[test]
+fn an_unseen_key_of_the_old_account_is_dropped_on_switch() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let mut ui = open_signed_in(&fake, &keys);
+
+    fake.with(|s| s.hold = true);
+    click(&mut ui, strings::MCP_ENABLE);
+    click(&mut ui, strings::TRASH);
+    release(&fake);
+    ui.run();
+    expire(&mut ui, &fake);
+    sign_in_as(&mut ui, URL, "otra@example.com");
+    commit_sign_in(&ui, URL, "otra@example.com");
+    finish_sign_in(&mut ui, &fake);
     click(&mut ui, strings::MCP);
 
     assert!(ui.query_by_label(&key("beef")).is_none());

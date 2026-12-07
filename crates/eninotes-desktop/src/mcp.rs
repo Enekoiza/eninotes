@@ -27,6 +27,16 @@ pub(crate) struct Setup {
     /// A key that arrived while the screen was closed, kept until the screen
     /// shows it.
     unseen_key: Option<String>,
+    parked: Option<Parked>,
+}
+
+/// The key put aside while signing in to another account or server: given back
+/// if the attempt changes nothing.
+struct Parked {
+    /// The server and account before the attempt; `None` if unreadable.
+    before: Option<(Option<String>, Option<String>)>,
+    connection: Option<McpConnection>,
+    unseen_key: Option<String>,
 }
 
 /// The screen, while it is on show.
@@ -119,6 +129,7 @@ impl App {
             server_binary,
             waiting: false,
             unseen_key: None,
+            parked: None,
         });
         self
     }
@@ -143,12 +154,90 @@ impl App {
         if let Some(setup) = &mut self.mcp_setup {
             setup.waiting = false;
             setup.unseen_key = None;
+            setup.parked = None;
             if let Err(error) = setup.keys.clear() {
                 eprintln!("cannot forget the MCP key: {error}");
             }
         }
         if let Some(screen) = &mut self.mcp {
             *screen = Screen::default();
+        }
+    }
+
+    /// The server and account this PC is signed in to, or `None` if they
+    /// cannot be read.
+    fn signed_in_as(&self) -> Option<(Option<String>, Option<String>)> {
+        let read = || {
+            Ok::<_, crate::store::Error>((
+                self.store.sync_value("server_url")?,
+                self.store.sync_value("account")?,
+            ))
+        };
+        read()
+            .map_err(|error| eprintln!("cannot read the account: {error}"))
+            .ok()
+    }
+
+    /// Signing in to another account or server ends the integration on this PC
+    /// before the attempt starts, so that a key of the old account never
+    /// survives the switch, even if the app closes meanwhile.
+    pub(crate) fn set_mcp_aside_for(&mut self, server_url: &str, email: &str) {
+        let free = self
+            .mcp_setup
+            .as_ref()
+            .is_some_and(|setup| setup.parked.is_none());
+        if !free {
+            return;
+        }
+        let target = (
+            Some(server_url.to_owned()),
+            Some(email.trim().to_lowercase()),
+        );
+        let before = self.signed_in_as();
+        if before.as_ref() == Some(&target) {
+            return;
+        }
+        let Some(setup) = &mut self.mcp_setup else {
+            return;
+        };
+        let connection = setup.keys.load().ok().flatten();
+        let unseen_key = setup.unseen_key.take();
+        self.forget_mcp();
+        if let Some(setup) = &mut self.mcp_setup {
+            setup.parked = Some(Parked {
+                before,
+                connection,
+                unseen_key,
+            });
+        }
+    }
+
+    /// Once the sign-in is over, gives the key back if the account and server
+    /// are still the ones it belongs to.
+    pub(crate) fn settle_mcp_after_sign_in(&mut self) {
+        let Some(parked) = self
+            .mcp_setup
+            .as_mut()
+            .and_then(|setup| setup.parked.take())
+        else {
+            return;
+        };
+        let now = self.signed_in_as();
+        if parked.before.is_none() || now != parked.before {
+            self.forget_mcp();
+            return;
+        }
+        let Some(setup) = &mut self.mcp_setup else {
+            return;
+        };
+        if setup.unseen_key.is_none() {
+            setup.unseen_key = parked.unseen_key;
+        }
+        if let Some(connection) = parked.connection
+            && matches!(setup.keys.load(), Ok(None))
+            && let Err(error) = setup.keys.save(&connection)
+        {
+            eprintln!("cannot keep the MCP key: {error}");
         }
     }
 

@@ -2,7 +2,9 @@
 
 mod common;
 
-use common::{Seeded, TestApp, edit_change};
+use std::{pin::pin, time::Duration};
+
+use common::{Seeded, TestApp, edit_change, new_id};
 use serde_json::{Value, json};
 
 async fn pulled(app: &TestApp, token: &str) -> Value {
@@ -292,6 +294,87 @@ async fn a_write_waiting_while_the_key_is_rotated_is_refused() {
             .iter()
             .any(|n| n["title"] == "Tarde")
     );
+}
+
+/// Whether `request` is still running after a while; it can be awaited later.
+async fn waits<F: Future + Unpin>(request: &mut F) -> bool {
+    tokio::time::timeout(Duration::from_secs(1), request)
+        .await
+        .is_err()
+}
+
+#[tokio::test]
+async fn a_write_waits_for_a_rotation_in_progress_and_is_refused() {
+    let app = TestApp::start().await;
+    let Seeded { token, key, .. } = app.seed().await;
+    let user: String = sqlx::query_scalar("SELECT id FROM users")
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+    // The old key still lets the request in: only the write itself can refuse it.
+    let mut tx = app.db.pool.begin().await.unwrap();
+    sqlx::query("UPDATE mcp_keys SET id = ? WHERE user_id = ?")
+        .bind(new_id())
+        .bind(&user)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+    let note = json!({ "title": "Tarde", "body": "x" });
+    let mut write = pin!(app.mcp_post(&key, "/v1/notes", &note));
+    let waited = waits(&mut write).await;
+    // Released before asserting: the database cannot be dropped while it is open.
+    tx.commit().await.unwrap();
+    assert!(waited, "the write did not wait");
+
+    assert_eq!(write.await.status().as_u16(), 401);
+    let notes = pulled(&app, &token).await["notes"].clone();
+    assert!(
+        !notes
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["title"] == "Tarde")
+    );
+}
+
+#[tokio::test]
+async fn a_rotation_waits_for_a_write_already_past_the_key_check() {
+    let app = TestApp::start().await;
+    let Seeded {
+        token,
+        key,
+        shopping,
+        ..
+    } = app.seed().await;
+    // Stops the write after it has checked the key.
+    let mut hold = app.db.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM notes WHERE id = ? FOR UPDATE")
+        .bind(&shopping)
+        .fetch_one(&mut *hold)
+        .await
+        .unwrap();
+
+    let path = format!("/v1/notes/{shopping}");
+    let append = json!({ "append": "huevos" });
+    let mut write = pin!(app.mcp_patch(&key, &path, &append));
+    let write_waited = waits(&mut write).await;
+    let mut rotation = pin!(app.mcp_key(&token));
+    let rotation_waited = waits(&mut rotation).await;
+    hold.rollback().await.unwrap();
+    assert!(write_waited, "the write did not wait");
+    // Both finish before asserting: the database cannot be dropped while a
+    // write is half done. A rotation that did not wait is already over.
+    let response = if rotation_waited {
+        tokio::join!(write, rotation).0
+    } else {
+        write.await
+    };
+    assert!(rotation_waited, "the rotation did not wait");
+    assert_eq!(response.status().as_u16(), 200);
+    let note = json!({ "title": "Tarde", "body": "x" });
+    let late = app.mcp_post(&key, "/v1/notes", &note).await;
+    assert_eq!(late.status().as_u16(), 401);
 }
 
 #[tokio::test]

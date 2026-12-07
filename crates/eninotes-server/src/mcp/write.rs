@@ -137,10 +137,13 @@ impl Write {
 }
 
 /// The key's id, once it is known to be still the current key: it may have been
-/// revoked or rotated while this request waited for its turn.
+/// revoked or rotated while this request waited for its turn. A locking read: it
+/// sees a rotation or revocation committed after this transaction's snapshot,
+/// waits for one in progress, and holds the key until the write commits, so a
+/// rotation cannot pass it.
 async fn author(tx: &mut MySqlConnection, client: &McpClient) -> Result<String, ApiError> {
     let current: Option<i32> =
-        sqlx::query_scalar("SELECT 1 FROM mcp_keys WHERE user_id = ? AND id = ?")
+        sqlx::query_scalar("SELECT 1 FROM mcp_keys WHERE user_id = ? AND id = ? FOR SHARE")
             .bind(&client.user)
             .bind(&client.key_id)
             .fetch_optional(tx)

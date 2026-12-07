@@ -470,6 +470,9 @@ impl App {
         let Some(server_url) = eninotes_sync::server_url(&request.server_url) else {
             return Err(SignInError::InsecureUrl);
         };
+        if self.sync.is_some() {
+            self.set_mcp_aside_for(&server_url, &request.email);
+        }
         match self.sync.as_mut() {
             Some(sync) => {
                 sync.sign_in(&SignIn {
@@ -484,7 +487,11 @@ impl App {
 
     /// The outcome of the sign-in that was started, once there is one.
     pub(crate) fn poll_sign_in(&mut self) -> Option<std::result::Result<(), SignInError>> {
-        self.sync.as_mut()?.poll_sign_in()
+        let outcome = self.sync.as_mut()?.poll_sign_in();
+        if outcome.is_some() {
+            self.settle_mcp_after_sign_in();
+        }
+        outcome
     }
 
     pub(crate) fn sign_out(&mut self) {
