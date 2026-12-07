@@ -7,7 +7,7 @@ use sqlx::MySqlConnection;
 use super::{
     TOMBSTONE_SECONDS,
     change::{Parsed, parse},
-    edit,
+    edit, lock_rev, save_rev,
 };
 use crate::{
     AppState,
@@ -67,12 +67,7 @@ pub(super) async fn push(
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut tx = state.pool.begin().await?;
-    // Holding this row serialises the pushes of the account, so revisions never repeat.
-    let mut rev: i64 =
-        sqlx::query_scalar("SELECT rev FROM rev_counter WHERE user_id = ? FOR UPDATE")
-            .bind(&device.user)
-            .fetch_one(&mut *tx)
-            .await?;
+    let mut rev = lock_rev(&mut tx, &device.user).await?;
     let now = clock::now();
     let mut results = Vec::with_capacity(changes.len());
     for (index, change) in changes.iter().enumerate() {
@@ -94,11 +89,7 @@ pub(super) async fn push(
         .await?;
         results.push(result);
     }
-    sqlx::query("UPDATE rev_counter SET rev = ? WHERE user_id = ?")
-        .bind(rev)
-        .bind(&device.user)
-        .execute(&mut *tx)
-        .await?;
+    save_rev(&mut tx, &device.user, rev).await?;
     tx.commit().await?;
     Ok(Json(PushResponse { results }))
 }

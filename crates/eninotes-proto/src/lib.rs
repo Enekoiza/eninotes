@@ -2,6 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+mod mcp;
+
+pub use mcp::*;
+
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LoginRequest {

@@ -106,6 +106,129 @@ impl TestApp {
             .expect("request")
     }
 
+    /// Generates (or rotates) the MCP API key.
+    pub async fn mcp_key(&self, token: &str) -> String {
+        let response = self
+            .client
+            .post(self.url("/v1/mcp/key"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(response.status().as_u16(), 200, "no key");
+        let body: Value = response.json().await.expect("key");
+        body["api_key"].as_str().expect("api_key").to_owned()
+    }
+
+    pub async fn mcp_status(&self, token: &str) -> Value {
+        let response = self.get("/v1/mcp", Some(token)).await;
+        assert_eq!(response.status().as_u16(), 200, "no status");
+        response.json().await.expect("status")
+    }
+
+    pub async fn put_settings(&self, token: &str, settings: &Value) -> reqwest::Response {
+        self.client
+            .put(self.url("/v1/mcp/settings"))
+            .bearer_auth(token)
+            .json(settings)
+            .send()
+            .await
+            .expect("request")
+    }
+
+    /// The status of asking what a key may do.
+    pub async fn capabilities(&self, key: &str) -> u16 {
+        self.get("/v1/mcp/capabilities", Some(key))
+            .await
+            .status()
+            .as_u16()
+    }
+
+    /// A device, a key and a few notes: two in the Inbox, one in "Trabajo" and
+    /// one in the trash.
+    pub async fn seed(&self) -> Seeded {
+        let token = self.login("PC").await.access_token;
+        let key = self.mcp_key(&token).await;
+        let [inbox, work, shopping, ideas, report, trashed] = std::array::from_fn(|_| new_id());
+        let mut inbox_change = notebook_change(&inbox, "Inbox", "80");
+        inbox_change["is_default"] = json!(true);
+        let long = format!(
+            "{}el camión azul {}fin de la ruta",
+            "a ".repeat(200),
+            "b ".repeat(200)
+        );
+        let changes = [
+            inbox_change,
+            notebook_change(&work, "Trabajo", "8180"),
+            note_change(&shopping, &inbox, "Compra", "leche y pan", "80"),
+            note_change(&ideas, &inbox, "Ideas", "una idea", "8180"),
+            note_change(&report, &work, "Informe", &long, "80"),
+            note_change(&trashed, &inbox, "Borrada", "ya no está", "8280"),
+        ];
+        let pushed = self.push(&token, &changes).await;
+        assert_eq!(pushed.status().as_u16(), 200, "seed");
+        let pushed: Value = pushed.json().await.expect("results");
+        let rev = pushed["results"][5]["rev"].as_i64().expect("rev");
+        let delete = edit_change(
+            "note",
+            &trashed,
+            rev,
+            json!([{ "group": "lifecycle", "deleted_at": WHEN }]),
+        );
+        assert_eq!(self.push(&token, &[delete]).await.status().as_u16(), 200);
+        Seeded {
+            token,
+            key,
+            inbox,
+            work,
+            shopping,
+            ideas,
+            report,
+            trashed,
+        }
+    }
+
+    /// Changes some settings and keeps the rest.
+    async fn change_settings(&self, token: &str, field: &str, value: Value) {
+        let mut settings = self.mcp_status(token).await["settings"].clone();
+        settings[field] = value;
+        let saved = self.put_settings(token, &settings).await;
+        assert_eq!(saved.status().as_u16(), 200, "{field}");
+    }
+
+    pub async fn restrict(&self, token: &str, notebook: &str, read: bool, write: bool) {
+        let access = json!([{ "notebook_id": notebook, "read": read, "write": write }]);
+        self.change_settings(token, "restrictions", access).await;
+    }
+
+    pub async fn set_tools(&self, token: &str, tools: &[&str]) {
+        self.change_settings(token, "tools", json!(tools)).await;
+    }
+
+    pub async fn set_setting(&self, token: &str, field: &str, value: Value) {
+        self.change_settings(token, field, value).await;
+    }
+
+    pub async fn mcp_post(&self, key: &str, path: &str, body: &Value) -> reqwest::Response {
+        self.client
+            .post(self.url(path))
+            .bearer_auth(key)
+            .json(body)
+            .send()
+            .await
+            .expect("request")
+    }
+
+    pub async fn mcp_patch(&self, key: &str, path: &str, body: &Value) -> reqwest::Response {
+        self.client
+            .patch(self.url(path))
+            .bearer_auth(key)
+            .json(body)
+            .send()
+            .await
+            .expect("request")
+    }
+
     pub async fn login(&self, device: &str) -> TokenResponse {
         let body = json!({ "email": EMAIL, "password": PASSWORD, "device_name": device });
         let response = self.post("/v1/auth/login", &body).await;
@@ -133,6 +256,18 @@ impl TestApp {
         self.get(&format!("/v1/sync/pull?{query}"), Some(token))
             .await
     }
+}
+
+/// What [`TestApp::seed`] left behind.
+pub struct Seeded {
+    pub token: String,
+    pub key: String,
+    pub inbox: String,
+    pub work: String,
+    pub shopping: String,
+    pub ideas: String,
+    pub report: String,
+    pub trashed: String,
 }
 
 pub fn new_id() -> String {
