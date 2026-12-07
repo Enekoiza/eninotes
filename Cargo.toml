@@ -6,3 +6,10 @@ members = ["crates/eninotes-core", "crates/eninotes-desktop", "crates/eninotes-m
 version = "0.1.1"
 edition = "2024"
 rust-version = "1.95"
+
+# Full debug symbols made target/ grow past 100 GB.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
