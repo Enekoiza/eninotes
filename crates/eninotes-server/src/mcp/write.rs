@@ -127,13 +127,22 @@ impl Write {
     /// Records the activity and makes everything permanent.
     async fn finish(
         mut self,
-        user: &str,
+        client: &McpClient,
         tool: McpTool,
         note: Option<&str>,
         title: &str,
     ) -> Result<(), ApiError> {
-        activity::record(&mut self.tx, user, self.now, tool, note, title).await?;
-        sync::save_rev(&mut self.tx, user, self.rev).await?;
+        activity::record(
+            &mut self.tx,
+            &client.user,
+            client.kind,
+            self.now,
+            tool,
+            note,
+            title,
+        )
+        .await?;
+        sync::save_rev(&mut self.tx, &client.user, self.rev).await?;
         self.tx.commit().await?;
         Ok(())
     }
@@ -264,7 +273,7 @@ pub(super) async fn create_note(
     .execute(&mut *write.tx)
     .await?;
     write
-        .finish(&client.user, McpTool::CreateNote, Some(&id), &request.title)
+        .finish(&client, McpTool::CreateNote, Some(&id), &request.title)
         .await?;
     Ok((
         StatusCode::CREATED,
@@ -336,7 +345,7 @@ pub(super) async fn edit_note(
     .execute(&mut *write.tx)
     .await?;
     let title_shown = sent_title || access::can_read(&write.settings, &notebook);
-    write.finish(&client.user, tool, Some(&id), &title).await?;
+    write.finish(&client, tool, Some(&id), &title).await?;
     Ok(Json(McpWritten {
         id,
         notebook_id: notebook,
@@ -399,7 +408,7 @@ pub(super) async fn create_notebook(
     .execute(&mut *write.tx)
     .await?;
     write
-        .finish(&client.user, McpTool::CreateNotebook, None, name)
+        .finish(&client, McpTool::CreateNotebook, None, name)
         .await?;
     Ok((
         StatusCode::CREATED,

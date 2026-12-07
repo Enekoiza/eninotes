@@ -362,18 +362,30 @@ fn copies_the_config_snippet() {
 fn lists_the_activity() {
     let fake = Fake::enabled("cafe");
     fake.with(|s| {
-        s.activity = vec![McpActivity {
-            // 2026-12-05T10:00:00Z
-            at: 1_796_464_800,
-            tool: McpTool::AppendToNote,
-            note_id: None,
-            title: "Compra".into(),
-        }];
+        s.activity = vec![
+            McpActivity {
+                // 2026-12-05T10:00:00Z
+                at: 1_796_464_800,
+                tool: McpTool::AppendToNote,
+                note_id: None,
+                title: "Compra".into(),
+                remote: false,
+            },
+            McpActivity {
+                at: 1_796_464_800,
+                tool: McpTool::CreateNote,
+                note_id: None,
+                title: "Informe".into(),
+                remote: true,
+            },
+        ];
     });
     let ui = open(&fake, &Keys::default());
 
-    let line = "5 dic 2026, 10:00 · Añadir texto a una nota · Compra";
+    let line = "5 dic 2026, 10:00 · Tus equipos · Añadir texto a una nota · Compra";
     assert!(ui.query_by_label(line).is_some());
+    let remote = "5 dic 2026, 10:00 · claude.ai · Crear notas · Informe";
+    assert!(ui.query_by_label(remote).is_some());
     assert!(ui.query_by_label(strings::MCP_NO_ACTIVITY).is_none());
 }
 
@@ -597,6 +609,10 @@ fn the_remote_key_is_shown_once_and_never_stored_on_this_pc() {
     assert!(ui.query_by_label(&key("f00d")).is_some());
     assert!(
         ui.query_by_label(&strings::mcp_remote_enabled("f00d"))
+            .is_some()
+    );
+    assert!(
+        ui.query_by_label("claude.ai puede acceder con la clave que termina en «f00d»")
             .is_some()
     );
     assert_eq!(stored(&keys), None);

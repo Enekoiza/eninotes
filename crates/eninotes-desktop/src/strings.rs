@@ -243,6 +243,8 @@ pub const MCP_REMOTE_KEY_SHOWN: &str = "Esta clave solo se muestra ahora. En cla
 pub const MCP_COPY_REMOTE_KEY: &str = "Copiar clave de claude.ai";
 pub const MCP_COPY_REMOTE_URL: &str = "Copiar URL del conector";
 pub const MCP_ACTIVITY: &str = "Actividad reciente";
+pub const MCP_BY_LOCAL: &str = "Tus equipos";
+pub const MCP_BY_REMOTE: &str = "claude.ai";
 pub const MCP_NO_ACTIVITY: &str = "Todavía no hay actividad";
 
 pub fn mcp_enabled(hint: &str) -> String {
@@ -250,7 +252,7 @@ pub fn mcp_enabled(hint: &str) -> String {
 }
 
 pub fn mcp_remote_enabled(hint: &str) -> String {
-    format!("claude.ai puede acceder con la clave que termina en {hint}")
+    format!("claude.ai puede acceder con la clave que termina en «{hint}»")
 }
 
 pub fn mcp_may_read(notebook: &str) -> String {
@@ -273,13 +275,14 @@ pub fn mcp_tool(tool: McpTool) -> &'static str {
     }
 }
 
-/// One line of the activity log: when, which tool and what.
-pub fn mcp_activity(at: i64, tool: McpTool, title: &str, zone: &TimeZone) -> String {
+/// One line of the activity log: when, which key, which tool and what.
+pub fn mcp_activity(at: i64, remote: bool, tool: McpTool, title: &str, zone: &TimeZone) -> String {
     let when = Timestamp::from_second(at)
         .map(|at| date_time(&at.to_string(), zone))
         .unwrap_or_default();
     let title = if title.is_empty() { UNTITLED } else { title };
-    format!("{when} · {} · {title}", mcp_tool(tool))
+    let by = if remote { MCP_BY_REMOTE } else { MCP_BY_LOCAL };
+    format!("{when} · {by} · {} · {title}", mcp_tool(tool))
 }
 
 pub fn mcp_failed(failure: Failure) -> String {

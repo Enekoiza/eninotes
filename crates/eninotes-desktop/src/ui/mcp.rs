@@ -308,6 +308,7 @@ fn activity_section(ui: &mut Ui, view: &View, zone: &TimeZone) {
     for entry in &view.activity {
         ui.label(strings::mcp_activity(
             entry.at,
+            entry.remote,
             entry.tool,
             &entry.title,
             zone,

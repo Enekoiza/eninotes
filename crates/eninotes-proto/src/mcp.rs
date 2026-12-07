@@ -188,7 +188,7 @@ pub struct McpNewNotebook {
     pub name: String,
 }
 
-/// One write made with the key (FR-MCP-09).
+/// One write made with either key (FR-MCP-09).
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpActivity {
@@ -199,4 +199,8 @@ pub struct McpActivity {
     pub note_id: Option<String>,
     /// The note's title, or the notebook's name.
     pub title: String,
+    /// Made with the key of the claude.ai connector, not the local one. `false`
+    /// from a server that predates that key.
+    #[serde(default)]
+    pub remote: bool,
 }

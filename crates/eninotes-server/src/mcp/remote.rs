@@ -22,8 +22,11 @@ use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
 };
 
-use super::{BODY_LIMIT, key::McpClient};
-use crate::AppState;
+use super::{
+    BODY_LIMIT,
+    key::{self, McpClient},
+};
+use crate::{AppState, error::ApiError};
 
 /// How the tools reach this server.
 #[derive(Clone)]
@@ -64,22 +67,25 @@ async fn serve(State(state): State<AppState>, request: Request) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     };
     let (mut parts, body) = request.into_parts();
-    if let Err(refused) = McpClient::from_request_parts(&mut parts, &state).await {
-        let mut response = refused.into_response();
-        if response.status() == StatusCode::UNAUTHORIZED {
-            response
-                .headers_mut()
-                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    let accepted = McpClient::from_request_parts(&mut parts, &state)
+        .await
+        .and_then(|_| {
+            key::bearer(&parts.headers)
+                .map(str::to_owned)
+                .ok_or_else(ApiError::unauthorized)
+        });
+    let api_key = match accepted {
+        Ok(api_key) => api_key,
+        Err(refused) => {
+            let mut response = refused.into_response();
+            if response.status() == StatusCode::UNAUTHORIZED {
+                response
+                    .headers_mut()
+                    .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            }
+            return response;
         }
-        return response;
-    }
-    let api_key = parts
-        .headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .expect("the key was just accepted")
-        .to_owned();
+    };
     let connection = Connection {
         server_url: loopback.url,
         api_key,

@@ -3,7 +3,7 @@
 use axum::{
     Json,
     extract::{FromRequestParts, State},
-    http::{header, request::Parts},
+    http::{HeaderMap, header, request::Parts},
 };
 use eninotes_proto::McpCapabilities;
 
@@ -34,6 +34,15 @@ pub(super) struct McpClient {
     pub key_id: String,
 }
 
+/// The key a request carries, if it has the shape of one.
+pub(super) fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|key| key.starts_with(PREFIX))
+}
+
 impl FromRequestParts<AppState> for McpClient {
     type Rejection = ApiError;
 
@@ -41,13 +50,7 @@ impl FromRequestParts<AppState> for McpClient {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let key = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .filter(|key| key.starts_with(PREFIX))
-            .ok_or_else(ApiError::unauthorized)?;
+        let key = bearer(&parts.headers).ok_or_else(ApiError::unauthorized)?;
         // Looked up on every request, so a revoked key stops at once.
         let hash = hash_token(key);
         let (user, key_id, remote): (String, String, i64) = sqlx::query_as(

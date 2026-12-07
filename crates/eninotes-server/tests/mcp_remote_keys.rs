@@ -86,6 +86,35 @@ async fn a_remote_key_can_write_and_cannot_sync_or_manage() {
 }
 
 #[tokio::test]
+async fn the_activity_tells_the_keys_apart() {
+    let app = TestApp::start().await;
+    let Seeded { token, key, .. } = app.seed().await;
+    let remote = app.mcp_remote_key(&token).await;
+
+    for (key, title) in [(&key, "Local"), (&remote, "Remota")] {
+        let note = json!({ "title": title, "body": "" });
+        let created = app.mcp_post(key, "/v1/notes", &note).await;
+        assert!(created.status().is_success(), "{title}");
+    }
+    let response = app.get("/v1/mcp/activity", Some(&token)).await;
+    let activity: serde_json::Value = response.json().await.unwrap();
+
+    assert_eq!(activity[0]["title"], "Remota");
+    assert_eq!(activity[0]["remote"], true);
+    assert_eq!(activity[1]["title"], "Local");
+    assert_eq!(activity[1]["remote"], false);
+}
+
+#[test]
+fn an_older_server_activity_is_local() {
+    let entry = json!({ "at": 1, "tool": "create_note", "note_id": null, "title": "x" });
+
+    let activity = serde_json::from_value::<eninotes_proto::McpActivity>(entry).unwrap();
+
+    assert!(!activity.remote);
+}
+
+#[tokio::test]
 async fn a_write_waiting_when_the_remote_key_is_revoked_is_refused() {
     let app = TestApp::start().await;
     let Seeded { token, .. } = app.seed().await;
