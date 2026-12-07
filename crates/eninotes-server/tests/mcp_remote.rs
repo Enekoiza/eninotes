@@ -189,12 +189,18 @@ async fn accepts_a_public_host_name_and_a_large_note() {
 }
 
 #[tokio::test]
-async fn the_local_key_also_works() {
+async fn the_local_key_is_refused() {
     let app = TestApp::start().await;
     let token = app.login("PC").await.access_token;
     let key = app.mcp_key(&token).await;
 
-    let client = connect(&app, &key).await;
+    let response = request(&app, Some(&key), &initialize())
+        .send()
+        .await
+        .unwrap();
 
-    assert!(!tool_names(&client).await.is_empty());
+    assert_eq!(response.status().as_u16(), 401);
+    assert_eq!(response.headers()["www-authenticate"], "Bearer");
+    // It still works where the PCs use it.
+    assert_eq!(app.capabilities(&key).await, 200);
 }

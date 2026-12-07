@@ -83,8 +83,8 @@ impl Api {
         let status = response.status();
         if status == StatusCode::UNAUTHORIZED {
             return Err(
-                "Eninotes no longer accepts the key on this PC. Generate or paste it \
-                        again in \"Integración con Claude\"."
+                "Eninotes no longer accepts this key. In the Eninotes app, open \
+                 \"Integración con Claude\" to get a new one."
                     .to_owned(),
             );
         }

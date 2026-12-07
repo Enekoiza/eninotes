@@ -1,5 +1,6 @@
 //! The MCP server claude.ai reaches (SRS 8.1): Streamable HTTP at `/mcp`,
-//! without sessions. The tools are those of `eninotes-mcp`, which call the
+//! without sessions. Only the connector's key opens it; the key of the PCs is
+//! refused here. The tools are those of `eninotes-mcp`, which call the
 //! resource endpoints of this same server with the key of the request, so the
 //! permissions and limits are decided in one place.
 
@@ -24,7 +25,7 @@ use rmcp::transport::streamable_http_server::{
 
 use super::{
     BODY_LIMIT,
-    key::{self, McpClient},
+    key::{self, KeyKind, McpClient},
 };
 use crate::{AppState, error::ApiError};
 
@@ -69,10 +70,13 @@ async fn serve(State(state): State<AppState>, request: Request) -> Response {
     let (mut parts, body) = request.into_parts();
     let accepted = McpClient::from_request_parts(&mut parts, &state)
         .await
-        .and_then(|_| {
-            key::bearer(&parts.headers)
+        .and_then(|client| match client.kind {
+            // The local key is for the PCs; claude.ai has its own, so that
+            // revoking it cuts claude.ai off.
+            KeyKind::Remote => key::bearer(&parts.headers)
                 .map(str::to_owned)
-                .ok_or_else(ApiError::unauthorized)
+                .ok_or_else(ApiError::unauthorized),
+            KeyKind::Local => Err(ApiError::unauthorized()),
         });
     let api_key = match accepted {
         Ok(api_key) => api_key,

@@ -116,12 +116,15 @@ more. To connect claude.ai:
 2. In claude.ai, open **Customize → Connectors → Add custom connector** and
    enter the URL (**Copiar URL del conector**).
 3. Choose **API key** as the sign-in method, paste the key and send it as
-   **Authorization: Bearer**.
+   **Authorization: Bearer**. If the dialog offers no **API key**, choose
+   **No sign-in** and, under **Request headers**, add `authorization` with
+   the value `Bearer ` followed by the key: there claude.ai sends the value
+   as typed and adds no prefix.
 
-The key does not expire. Revoking it in the app cuts claude.ai off at once and
-leaves the key of your PCs alone; the permissions and limits are shared by both.
-Anyone who holds the key can use it from anywhere, so revoke it if it may have
-leaked.
+The key does not expire. Only this key opens `/mcp`; the key of your PCs is
+refused there. Revoking it in the app cuts claude.ai off at once and leaves the
+key of your PCs alone; the permissions and limits are shared by both. Anyone who
+holds the key can use it from anywhere, so revoke it if it may have leaked.
 
 ## Afterwards
 

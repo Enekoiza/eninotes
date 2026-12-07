@@ -239,7 +239,9 @@ pub const MCP_CONFIRM_REMOTE_REVOKE: &str = "¿Revocar el acceso de claude.ai? S
      funcionar al instante. La de tus equipos no cambia.";
 pub const MCP_REMOTE_REVOKE_CONFIRM: &str = "Revocar ahora";
 pub const MCP_REMOTE_KEY_SHOWN: &str = "Esta clave solo se muestra ahora. En claude.ai, añade un \
-     conector personalizado con la URL, elige «API key» y pégala como «Authorization: Bearer».";
+     conector personalizado con la URL, elige «API key» y pégala como «Authorization: Bearer». \
+     Si no aparece «API key», elige «No sign-in» y, en «Request headers», añade «authorization» \
+     con el valor «Bearer » seguido de la clave.";
 pub const MCP_COPY_REMOTE_KEY: &str = "Copiar clave de claude.ai";
 pub const MCP_COPY_REMOTE_URL: &str = "Copiar URL del conector";
 pub const MCP_ACTIVITY: &str = "Actividad reciente";
