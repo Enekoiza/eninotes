@@ -201,13 +201,13 @@ pub const MCP_HEADING: &str = "Acceso de Claude a tus notas";
 pub const MCP_SIGN_IN_FIRST: &str = "Inicia sesión para configurar la integración con Claude";
 pub const MCP_LOADING: &str = "Consultando el servidor…";
 pub const MCP_RELOAD: &str = "Actualizar";
-pub const MCP_OFF: &str = "Desactivada: Claude no puede acceder a tus notas";
+pub const MCP_OFF: &str = "Desactivada: Claude no puede acceder a tus notas desde tus equipos";
 pub const MCP_ENABLE: &str = "Activar y generar clave";
 pub const MCP_ROTATE: &str = "Generar otra clave";
 pub const MCP_ROTATE_HINT: &str = "La clave anterior deja de funcionar en todos los equipos";
 pub const MCP_DISABLE: &str = "Desactivar";
-pub const MCP_CONFIRM_DISABLE: &str =
-    "¿Desactivar la integración? La clave dejará de funcionar al instante en todos los equipos.";
+pub const MCP_CONFIRM_DISABLE: &str = "¿Desactivar la integración? La clave dejará de funcionar al instante en todos los equipos. \
+     El acceso de claude.ai no cambia.";
 pub const MCP_DISABLE_CONFIRM: &str = "Desactivar ahora";
 pub const MCP_KEY_SHOWN: &str =
     "Esta clave solo se muestra ahora. Cópiala si vas a usar Claude en otro equipo.";
@@ -229,11 +229,28 @@ pub const MCP_SAVE: &str = "Guardar cambios";
 pub const MCP_CONNECT: &str = "Conectar Claude en este equipo";
 pub const MCP_COPY_DESKTOP: &str = "Copiar configuración de Claude Desktop";
 pub const MCP_COPY_CODE: &str = "Copiar comando de Claude Code";
+pub const MCP_REMOTE: &str = "Conector de claude.ai";
+pub const MCP_REMOTE_OFF: &str = "claude.ai no tiene acceso a tus notas";
+pub const MCP_REMOTE_ENABLE: &str = "Generar clave para claude.ai";
+pub const MCP_REMOTE_ROTATE: &str = "Cambiar la clave de claude.ai";
+pub const MCP_REMOTE_ROTATE_HINT: &str = "Habrá que pegar la nueva en claude.ai";
+pub const MCP_REMOTE_REVOKE: &str = "Revocar el acceso de claude.ai";
+pub const MCP_CONFIRM_REMOTE_REVOKE: &str = "¿Revocar el acceso de claude.ai? Su clave dejará de \
+     funcionar al instante. La de tus equipos no cambia.";
+pub const MCP_REMOTE_REVOKE_CONFIRM: &str = "Revocar ahora";
+pub const MCP_REMOTE_KEY_SHOWN: &str = "Esta clave solo se muestra ahora. En claude.ai, añade un \
+     conector personalizado con la URL, elige «API key» y pégala como «Authorization: Bearer».";
+pub const MCP_COPY_REMOTE_KEY: &str = "Copiar clave de claude.ai";
+pub const MCP_COPY_REMOTE_URL: &str = "Copiar URL del conector";
 pub const MCP_ACTIVITY: &str = "Actividad reciente";
 pub const MCP_NO_ACTIVITY: &str = "Todavía no hay actividad";
 
 pub fn mcp_enabled(hint: &str) -> String {
     format!("Activada. La clave termina en «{hint}»")
+}
+
+pub fn mcp_remote_enabled(hint: &str) -> String {
+    format!("claude.ai puede acceder con la clave que termina en {hint}")
 }
 
 pub fn mcp_may_read(notebook: &str) -> String {

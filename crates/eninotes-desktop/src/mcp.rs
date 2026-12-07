@@ -27,6 +27,8 @@ pub(crate) struct Setup {
     /// A key that arrived while the screen was closed, kept until the screen
     /// shows it.
     unseen_key: Option<String>,
+    /// The same for a key of the claude.ai connector.
+    unseen_remote_key: Option<String>,
     parked: Option<Parked>,
 }
 
@@ -37,6 +39,7 @@ struct Parked {
     before: Option<(Option<String>, Option<String>)>,
     connection: Option<McpConnection>,
     unseen_key: Option<String>,
+    unseen_remote_key: Option<String>,
 }
 
 /// The screen, while it is on show.
@@ -46,6 +49,8 @@ pub(crate) struct Screen {
     pub view: Option<View>,
     /// A key just generated: shown until the screen is left after showing it.
     pub new_key: Option<String>,
+    /// The same for the claude.ai connector. Never stored on this PC.
+    pub new_remote_key: Option<String>,
     /// What is typed in the field for an existing key.
     pub pasted: String,
     pub error: Option<String>,
@@ -129,6 +134,7 @@ impl App {
             server_binary,
             waiting: false,
             unseen_key: None,
+            unseen_remote_key: None,
             parked: None,
         });
         self
@@ -137,12 +143,12 @@ impl App {
     pub(crate) fn show_mcp(&mut self) {
         self.query.clear();
         self.trash = None;
-        let new_key = self
-            .mcp_setup
-            .as_mut()
-            .and_then(|setup| setup.unseen_key.take());
+        let (new_key, new_remote_key) = self.mcp_setup.as_mut().map_or((None, None), |setup| {
+            (setup.unseen_key.take(), setup.unseen_remote_key.take())
+        });
         self.mcp = Some(Screen {
             new_key,
+            new_remote_key,
             ..Screen::default()
         });
         self.mcp_request(McpRequest::Load);
@@ -154,6 +160,7 @@ impl App {
         if let Some(setup) = &mut self.mcp_setup {
             setup.waiting = false;
             setup.unseen_key = None;
+            setup.unseen_remote_key = None;
             setup.parked = None;
             if let Err(error) = setup.keys.clear() {
                 eprintln!("cannot forget the MCP key: {error}");
@@ -202,12 +209,14 @@ impl App {
         };
         let connection = setup.keys.load().ok().flatten();
         let unseen_key = setup.unseen_key.take();
+        let unseen_remote_key = setup.unseen_remote_key.take();
         self.forget_mcp();
         if let Some(setup) = &mut self.mcp_setup {
             setup.parked = Some(Parked {
                 before,
                 connection,
                 unseen_key,
+                unseen_remote_key,
             });
         }
     }
@@ -232,6 +241,9 @@ impl App {
         };
         if setup.unseen_key.is_none() {
             setup.unseen_key = parked.unseen_key;
+        }
+        if setup.unseen_remote_key.is_none() {
+            setup.unseen_remote_key = parked.unseen_remote_key;
         }
         if let Some(connection) = parked.connection
             && matches!(setup.keys.load(), Ok(None))
@@ -284,6 +296,7 @@ impl App {
     fn mcp_answered(&mut self, reply: McpReply) {
         let McpReply {
             new_key,
+            new_remote_key,
             status,
             activity,
         } = reply;
@@ -310,6 +323,12 @@ impl App {
                 if new_key.is_some() {
                     setup.unseen_key = new_key;
                 }
+                if status.remote_key_hint.is_none() {
+                    setup.unseen_remote_key = None;
+                }
+                if new_remote_key.is_some() {
+                    setup.unseen_remote_key = new_remote_key;
+                }
             }
             return;
         };
@@ -318,6 +337,12 @@ impl App {
         }
         if new_key.is_some() {
             screen.new_key = new_key;
+        }
+        if status.remote_key_hint.is_none() {
+            screen.new_remote_key = None;
+        }
+        if new_remote_key.is_some() {
+            screen.new_remote_key = new_remote_key;
         }
         screen.error = saved.err().map(|error| {
             eprintln!("cannot keep the MCP key: {error}");

@@ -18,6 +18,7 @@ use crate::{
 enum Action {
     Request(McpRequest),
     AskToDisable,
+    AskToRevokeRemote,
     Paste,
     Save,
 }
@@ -34,6 +35,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     let mut action = None;
     let waiting = setup.waiting;
+    let server_url = app.sync.as_ref().and_then(|sync| sync.server_url());
     if let Some(error) = &screen.error {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
@@ -49,6 +51,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 screen,
                 &app.notebooks,
                 &setup.server_binary,
+                server_url.as_deref(),
                 &app.time_zone,
                 &mut action,
             );
@@ -57,6 +60,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     match action {
         Some(Action::Request(request)) => app.mcp_request(request),
         Some(Action::AskToDisable) => app.dialog = Some(Dialog::DisableMcp),
+        Some(Action::AskToRevokeRemote) => app.dialog = Some(Dialog::RevokeRemoteMcp),
         Some(Action::Paste) => app.paste_mcp_key(),
         Some(Action::Save) => app.save_mcp_settings(),
         None => return,
@@ -69,12 +73,14 @@ fn sections(
     screen: &mut Screen,
     notebooks: &[Notebook],
     server_binary: &Path,
+    server_url: Option<&str>,
     zone: &TimeZone,
     action: &mut Option<Action>,
 ) {
     let Screen {
         view,
         new_key,
+        new_remote_key,
         pasted,
         ..
     } = screen;
@@ -92,6 +98,8 @@ fn sections(
     }
     ui.separator();
     connect_section(ui, server_binary);
+    ui.separator();
+    remote_section(ui, view, new_remote_key.as_deref(), server_url, action);
     ui.separator();
     activity_section(ui, view, zone);
 }
@@ -124,11 +132,7 @@ fn key_section(
         }
     });
     if let Some(key) = new_key {
-        ui.label(strings::MCP_KEY_SHOWN);
-        ui.monospace(key);
-        if ui.button(strings::MCP_COPY_KEY).clicked() {
-            ui.ctx().copy_text(key.to_owned());
-        }
+        shown_once(ui, strings::MCP_KEY_SHOWN, key, strings::MCP_COPY_KEY);
     } else if !view.here {
         ui.label(strings::MCP_PASTE_HINT);
         ui.horizontal(|ui| {
@@ -142,6 +146,59 @@ fn key_section(
                 *action = Some(Action::Paste);
             }
         });
+    }
+}
+
+/// A key just generated, which will not be shown again.
+fn shown_once(ui: &mut Ui, explanation: &str, key: &str, copy: &str) {
+    ui.label(explanation);
+    ui.monospace(key);
+    if ui.button(copy).clicked() {
+        ui.ctx().copy_text(key.to_owned());
+    }
+}
+
+/// The access of claude.ai, with a key of its own that this PC never keeps.
+fn remote_section(
+    ui: &mut Ui,
+    view: &View,
+    new_key: Option<&str>,
+    server_url: Option<&str>,
+    action: &mut Option<Action>,
+) {
+    ui.strong(strings::MCP_REMOTE);
+    let Some(hint) = view.status.remote_key_hint.as_deref() else {
+        ui.label(strings::MCP_REMOTE_OFF);
+        if ui.button(strings::MCP_REMOTE_ENABLE).clicked() {
+            *action = Some(Action::Request(McpRequest::NewRemoteKey));
+        }
+        return;
+    };
+    ui.label(strings::mcp_remote_enabled(hint));
+    ui.horizontal_wrapped(|ui| {
+        if let Some(server_url) = server_url
+            && ui.button(strings::MCP_COPY_REMOTE_URL).clicked()
+        {
+            ui.ctx()
+                .copy_text(format!("{}/mcp", server_url.trim_end_matches('/')));
+        }
+        let rotate = ui
+            .button(strings::MCP_REMOTE_ROTATE)
+            .on_hover_text(strings::MCP_REMOTE_ROTATE_HINT);
+        if rotate.clicked() {
+            *action = Some(Action::Request(McpRequest::NewRemoteKey));
+        }
+        if ui.button(strings::MCP_REMOTE_REVOKE).clicked() {
+            *action = Some(Action::AskToRevokeRemote);
+        }
+    });
+    if let Some(key) = new_key {
+        shown_once(
+            ui,
+            strings::MCP_REMOTE_KEY_SHOWN,
+            key,
+            strings::MCP_COPY_REMOTE_KEY,
+        );
     }
 }
 
