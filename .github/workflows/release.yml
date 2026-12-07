@@ -12,15 +12,29 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    environment: release
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: The tag points to a commit on main
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) {
+            throw "$env:GITHUB_REF_NAME is not on main: merge it first, then tag"
+          }
+
       - run: rustup update stable && rustup default stable
 
       - name: The tag matches the app version
         shell: pwsh
         run: |
+          if ($env:GITHUB_REF_NAME -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Only stable tags such as v0.2.0 are released: $env:GITHUB_REF_NAME would be offered to every user as the latest version"
+          }
           $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
             Where-Object name -eq 'eninotes-desktop' | ForEach-Object version
           if ("v$version" -ne $env:GITHUB_REF_NAME) {

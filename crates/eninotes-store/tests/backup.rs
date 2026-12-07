@@ -149,6 +149,44 @@ mod daily {
     }
 
     #[test]
+    fn todays_copy_is_kept_when_others_have_later_dates() {
+        let test = TestStore::new();
+        let folder = test.dir.path().join("backups");
+        std::fs::create_dir_all(&folder).unwrap();
+        for day in 10..=16 {
+            std::fs::write(folder.join(format!("eninotes-2026-12-{day:02}.db")), "x").unwrap();
+        }
+
+        let made = test.store.backup_daily(&folder, date(2026, 12, 6)).unwrap();
+
+        let today = folder.join("eninotes-2026-12-06.db");
+        assert_eq!(made, Some(today.clone()));
+        assert!(Store::open(&today).is_ok());
+        let mut expected = vec!["eninotes-2026-12-06.db".to_owned()];
+        expected.extend((11..=16).map(|day| format!("eninotes-2026-12-{day:02}.db")));
+        assert_eq!(names(&folder), expected);
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_deleted_does_not_fail_the_backup() {
+        let test = TestStore::new();
+        let folder = test.dir.path().join("backups");
+        // A directory with a copy's name: removing it as a file fails everywhere.
+        std::fs::create_dir_all(folder.join("eninotes-2026-11-30.db")).unwrap();
+        for day in 1..=6 {
+            std::fs::write(folder.join(format!("eninotes-2026-12-{day:02}.db")), "x").unwrap();
+        }
+
+        let made = test.store.backup_daily(&folder, date(2026, 12, 7)).unwrap();
+
+        let today = folder.join("eninotes-2026-12-07.db");
+        assert_eq!(made, Some(today.clone()));
+        assert!(today.exists());
+        assert!(folder.join("eninotes-2026-11-30.db").is_dir());
+        assert_eq!(names(&folder).len(), 8);
+    }
+
+    #[test]
     fn a_leftover_partial_file_is_replaced_and_never_counted() {
         let test = TestStore::new();
         let folder = test.dir.path().join("backups");

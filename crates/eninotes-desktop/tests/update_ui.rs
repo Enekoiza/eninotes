@@ -235,6 +235,33 @@ fn the_install_waits_while_the_note_cannot_be_saved() {
 }
 
 #[test]
+fn the_unsaved_notice_goes_once_the_note_is_saved() {
+    let fake = Fake::in_state(available());
+    let mut ui = with_open_note(&fake);
+    ui.get_by_label(strings::UPDATE_INSTALL).click();
+    ui.run();
+    sql(ui.dir.path(), FULL_DISK);
+    type_body(&mut ui, "no cabe");
+
+    fake.with(|s| s.state = UpdateState::ReadyToInstall);
+    ui.run_steps(3);
+
+    assert_eq!(fake.with(|s| s.finishes), 0);
+    ui.get_by_label(strings::UPDATE_UNSAVED);
+
+    sql(ui.dir.path(), "DROP TRIGGER full_disk");
+    ui.run_steps(3);
+
+    assert_eq!(fake.with(|s| s.finishes), 1);
+
+    fake.with(|s| s.state = UpdateState::Failed);
+    ui.run();
+
+    ui.get_by_label(strings::UPDATE_FAILED);
+    assert!(ui.query_by_label(strings::UPDATE_UNSAVED).is_none());
+}
+
+#[test]
 fn the_install_waits_while_a_capture_has_text() {
     let fake = Fake::in_state(UpdateState::Installing);
     let mut ui = app_with(TestStore::new(), &fake, &Now::new());
@@ -280,6 +307,31 @@ fn install_is_not_started_if_saving_fails() {
 
     assert_eq!(fake.with(|s| s.installs), 0);
     ui.get_by_label(strings::UPDATE_UNSAVED);
+}
+
+#[test]
+fn the_unsaved_notice_goes_once_install_can_save() {
+    let fake = Fake::in_state(available());
+    let mut ui = with_open_note(&fake);
+    sql(ui.dir.path(), FULL_DISK);
+    type_body(&mut ui, "no cabe");
+    // The failed autosave shows its error first, which moves the button.
+    ui.run_steps(5);
+    ui.get_by_label(strings::DISMISS);
+
+    ui.get_by_label(strings::UPDATE_INSTALL).click();
+    ui.run_steps(3);
+
+    assert_eq!(fake.with(|s| s.installs), 0);
+    ui.get_by_label(strings::UPDATE_UNSAVED);
+
+    sql(ui.dir.path(), "DROP TRIGGER full_disk");
+    ui.run_steps(3);
+    ui.get_by_label(strings::UPDATE_INSTALL).click();
+    ui.run_steps(3);
+
+    assert_eq!(fake.with(|s| s.installs), 1);
+    assert!(ui.query_by_label(strings::UPDATE_UNSAVED).is_none());
 }
 
 #[test]

@@ -224,8 +224,16 @@ impl App {
             self.notice = Some(strings::UPDATE_UNSAVED.to_owned());
             return;
         }
+        self.clear_update_notice();
         if let Some(updates) = &self.updates {
             updates.service.install();
+        }
+    }
+
+    /// Takes away the notice that an install waits for a save, and no other.
+    fn clear_update_notice(&mut self) {
+        if self.notice.as_deref() == Some(strings::UPDATE_UNSAVED) {
+            self.notice = None;
         }
     }
 
@@ -243,6 +251,7 @@ impl App {
             self.notice = Some(strings::UPDATE_UNSAVED.to_owned());
             return;
         }
+        self.clear_update_notice();
         if let Some(updates) = &self.updates {
             updates.service.finish_install();
         }

@@ -31,13 +31,17 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             app.enable_hotkey(&cc.egui_ctx);
             let sync = LiveSync::start(database, cc.egui_ctx.clone());
-            let version = env!("CARGO_PKG_VERSION")
-                .parse()
-                .expect("the package version is valid");
-            let updates = LiveUpdates::start(release_config(), version, cc.egui_ctx.clone());
-            let app = app
-                .with_sync(Box::new(sync))
-                .with_updates(Box::new(updates), Box::new(Timestamp::now));
+            let app = app.with_sync(Box::new(sync));
+            // A development build would offer the published installer over itself.
+            let app = if cfg!(debug_assertions) {
+                app
+            } else {
+                let version = env!("CARGO_PKG_VERSION")
+                    .parse()
+                    .expect("the package version is valid");
+                let updates = LiveUpdates::start(release_config(), version, cc.egui_ctx.clone());
+                app.with_updates(Box::new(updates), Box::new(Timestamp::now))
+            };
             Ok(Box::new(app))
         }),
     )
