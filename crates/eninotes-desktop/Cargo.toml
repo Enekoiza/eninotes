@@ -31,7 +31,9 @@ publisher = "Eneko Martin"
 description = "Notas en tarjetas con sincronización propia."
 formats = ["wix"]
 icons = ["assets/icon.ico"]
-beforePackagingCommand = "cargo build --release --locked -p eninotes-desktop"
+beforePackagingCommand = "cargo build --release --locked -p eninotes-desktop -p eninotes-mcp"
+# `eninotes-mcp` is installed next to the app, which is where the app tells Claude to find it.
+binaries = [{ path = "eninotes-desktop", main = true }, { path = "eninotes-mcp" }]
 
 [package.metadata.packager.wix]
 languages = ["es-ES"]

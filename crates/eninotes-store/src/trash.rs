@@ -69,7 +69,7 @@ impl Store {
             })
             .collect::<Result<_>>()?;
             let notes = sqlx::query(
-                "SELECT n.id, n.notebook_id, n.position, n.title, n.body, n.pinned,
+                "SELECT n.id, n.notebook_id, n.position, n.title, n.body, n.pinned, n.origin,
                         n.updated_at, n.deleted_at
                  FROM notes n JOIN notebooks b ON b.id = n.notebook_id
                  WHERE n.deleted_at IS NOT NULL

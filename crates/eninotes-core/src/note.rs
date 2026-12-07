@@ -20,6 +20,8 @@ pub struct Note {
     pub title: String,
     pub body: String,
     pub pinned: bool,
+    /// Created or changed through the MCP server (FR-NT-09).
+    pub from_mcp: bool,
     /// UTC, ISO 8601 (SRS 4.2).
     pub updated_at: String,
 }

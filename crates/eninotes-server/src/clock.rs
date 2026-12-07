@@ -7,6 +7,18 @@ pub(crate) fn now() -> i64 {
         .map_or(0, |elapsed| elapsed.as_secs() as i64)
 }
 
+/// `YYYY-MM-DDTHH:MM:SS.000Z` for a Unix time, as note times are stored.
+pub(crate) fn timestamp(seconds: i64) -> String {
+    let of_day = seconds.rem_euclid(86_400);
+    format!(
+        "{}T{:02}:{:02}:{:02}.000Z",
+        date(seconds),
+        of_day / 3600,
+        of_day % 3600 / 60,
+        of_day % 60
+    )
+}
+
 /// `YYYY-MM-DD` (UTC) for a Unix time.
 pub(crate) fn date(seconds: i64) -> String {
     let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));

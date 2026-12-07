@@ -30,6 +30,7 @@ fn note(id: Uuid, notebook: Uuid, title: &str, rev: i64) -> NoteRow {
         body: format!("cuerpo de {title}"),
         position: "80".into(),
         pinned: false,
+        origin: "desktop".into(),
         created_at: WHEN.into(),
         updated_at: WHEN.into(),
         deleted_at: None,
@@ -181,4 +182,31 @@ fn a_new_device_adopts_the_inbox_of_the_server() {
         &note.groups[1],
         eninotes_proto::Group::Placement { notebook_id, .. } if notebook_id == &server_inbox.to_string()
     ));
+}
+
+#[test]
+fn a_pulled_note_keeps_its_origin() {
+    let (test, inbox) = synced();
+    let created = Uuid::now_v7();
+    let mine = test.store.create_note(inbox).unwrap().id;
+    test.settle_all();
+    let from_mcp = |id: Uuid| {
+        let notes = test.store.notes(inbox).unwrap();
+        notes.iter().find(|n| n.id == id).unwrap().from_mcp
+    };
+    assert!(!from_mcp(mine));
+
+    let mut new = note(created, inbox, "nueva", 5);
+    new.origin = "mcp".into();
+    let mut changed = note(mine, inbox, "cambiada", 6);
+    changed.origin = "mcp".into();
+    test.store
+        .apply_pull(&page(vec![], vec![new, changed], 6))
+        .unwrap();
+
+    assert!(from_mcp(created));
+    assert!(from_mcp(mine));
+    // Editing it here does not take the mark away.
+    test.store.update_note(created, "mía", "texto").unwrap();
+    assert!(from_mcp(created));
 }

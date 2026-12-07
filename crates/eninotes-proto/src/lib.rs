@@ -2,6 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+mod mcp;
+
+pub use mcp::*;
+
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LoginRequest {
@@ -164,6 +168,9 @@ pub struct NoteRow {
     pub body: String,
     pub position: String,
     pub pinned: bool,
+    /// `desktop`, or `mcp` once the MCP key has created or changed it.
+    #[serde(default = "desktop_origin")]
+    pub origin: String,
     /// UTC, `YYYY-MM-DDTHH:MM:SS.mmmZ`.
     pub created_at: String,
     /// UTC, `YYYY-MM-DDTHH:MM:SS.mmmZ`.
@@ -171,6 +178,11 @@ pub struct NoteRow {
     /// Set on a tombstone. UTC, `YYYY-MM-DDTHH:MM:SS.mmmZ`.
     pub deleted_at: Option<String>,
     pub rev: i64,
+}
+
+/// A server that predates the field only has notes written by devices.
+fn desktop_origin() -> String {
+    "desktop".to_owned()
 }
 
 /// One page of changes, each list in revision order (SRS 6.3).

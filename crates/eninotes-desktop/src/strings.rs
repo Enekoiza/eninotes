@@ -1,4 +1,5 @@
 //! Every user-facing string (es-ES, NFR-13), kept in one place.
+use eninotes_proto::McpTool;
 use eninotes_sync::Failure;
 use jiff::{Timestamp, tz::TimeZone};
 
@@ -83,6 +84,9 @@ pub const BODY_FULL: &str = "La nota ha llegado al límite de 1 MB: no cabe ese 
 pub const PIN: &str = "Fijar";
 pub const UNPIN: &str = "Dejar de fijar";
 pub const PINNED: &str = "Fijada";
+pub const FROM_CLAUDE: &str = "Escrita con Claude";
+/// What the badge itself shows.
+pub const FROM_CLAUDE_BADGE: &str = "Claude";
 pub const DUPLICATE: &str = "Duplicar";
 pub const SEARCH: &str = "Buscar";
 pub const ONLY_THIS_NOTEBOOK: &str = "Solo en esta libreta";
@@ -190,4 +194,77 @@ pub fn sign_in_failed(failure: Failure) -> String {
         "No se ha podido iniciar sesión: {}",
         failure_reason(failure)
     )
+}
+
+pub const MCP: &str = "Integración con Claude";
+pub const MCP_HEADING: &str = "Acceso de Claude a tus notas";
+pub const MCP_SIGN_IN_FIRST: &str = "Inicia sesión para configurar la integración con Claude";
+pub const MCP_LOADING: &str = "Consultando el servidor…";
+pub const MCP_RELOAD: &str = "Actualizar";
+pub const MCP_OFF: &str = "Desactivada: Claude no puede acceder a tus notas";
+pub const MCP_ENABLE: &str = "Activar y generar clave";
+pub const MCP_ROTATE: &str = "Generar otra clave";
+pub const MCP_ROTATE_HINT: &str = "La clave anterior deja de funcionar en todos los equipos";
+pub const MCP_DISABLE: &str = "Desactivar";
+pub const MCP_CONFIRM_DISABLE: &str =
+    "¿Desactivar la integración? La clave dejará de funcionar al instante en todos los equipos.";
+pub const MCP_DISABLE_CONFIRM: &str = "Desactivar ahora";
+pub const MCP_KEY_SHOWN: &str =
+    "Esta clave solo se muestra ahora. Cópiala si vas a usar Claude en otro equipo.";
+pub const MCP_COPY_KEY: &str = "Copiar clave";
+pub const MCP_PASTE_HINT: &str = "Este equipo no tiene la clave actual. Pégala o genera otra.";
+pub const MCP_PASTE_FIELD: &str = "Clave existente";
+pub const MCP_PASTE: &str = "Usar en este equipo";
+pub const MCP_WRONG_KEY: &str = "Esa no es la clave actual";
+pub const MCP_NOTEBOOKS: &str = "Libretas";
+pub const MCP_READ: &str = "Leer";
+pub const MCP_WRITE: &str = "Escribir";
+pub const MCP_DEFAULT_NOTEBOOK: &str = "Libreta para las notas nuevas";
+pub const MCP_TOOLS: &str = "Herramientas";
+pub const MCP_MAX_KB: &str = "Máximo por escritura (KB)";
+pub const MCP_PER_MINUTE: &str = "Escrituras por minuto";
+pub const MCP_BAD_LIMITS: &str =
+    "El máximo por escritura va de 1 a 1024 KB y las escrituras por minuto, de 1 a 600";
+pub const MCP_SAVE: &str = "Guardar cambios";
+pub const MCP_CONNECT: &str = "Conectar Claude en este equipo";
+pub const MCP_COPY_DESKTOP: &str = "Copiar configuración de Claude Desktop";
+pub const MCP_COPY_CODE: &str = "Copiar comando de Claude Code";
+pub const MCP_ACTIVITY: &str = "Actividad reciente";
+pub const MCP_NO_ACTIVITY: &str = "Todavía no hay actividad";
+
+pub fn mcp_enabled(hint: &str) -> String {
+    format!("Activada. La clave termina en «{hint}»")
+}
+
+pub fn mcp_may_read(notebook: &str) -> String {
+    format!("Leer «{notebook}»")
+}
+
+pub fn mcp_may_write(notebook: &str) -> String {
+    format!("Escribir en «{notebook}»")
+}
+
+pub fn mcp_tool(tool: McpTool) -> &'static str {
+    match tool {
+        McpTool::ListNotebooks => "Listar libretas",
+        McpTool::SearchNotes => "Buscar notas",
+        McpTool::GetNote => "Leer una nota",
+        McpTool::CreateNote => "Crear notas",
+        McpTool::AppendToNote => "Añadir texto a una nota",
+        McpTool::UpdateNote => "Reemplazar una nota",
+        McpTool::CreateNotebook => "Crear libretas",
+    }
+}
+
+/// One line of the activity log: when, which tool and what.
+pub fn mcp_activity(at: i64, tool: McpTool, title: &str, zone: &TimeZone) -> String {
+    let when = Timestamp::from_second(at)
+        .map(|at| date_time(&at.to_string(), zone))
+        .unwrap_or_default();
+    let title = if title.is_empty() { UNTITLED } else { title };
+    format!("{when} · {} · {title}", mcp_tool(tool))
+}
+
+pub fn mcp_failed(failure: Failure) -> String {
+    format!("No se ha podido completar: {}", failure_reason(failure))
 }

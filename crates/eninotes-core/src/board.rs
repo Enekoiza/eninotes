@@ -108,6 +108,7 @@ mod tests {
             id: Uuid::from_u128(id),
             notebook_id: Uuid::nil(),
             pinned: false,
+            from_mcp: false,
             updated_at: String::new(),
             position: position.clone(),
             title: title.to_owned(),

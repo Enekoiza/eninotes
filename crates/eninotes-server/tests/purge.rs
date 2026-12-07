@@ -202,3 +202,19 @@ async fn forgets_change_ids_after_7_days() {
     assert_eq!(late.change_ids, 4);
     assert_eq!(count(&d.app, "processed_changes").await, 0);
 }
+
+#[tokio::test]
+async fn activity_can_be_purged_by_age_alone() {
+    let app = TestApp::start().await;
+
+    let indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.statistics
+         WHERE table_schema = DATABASE() AND table_name = 'mcp_activity'
+             AND column_name = 'at' AND seq_in_index = 1",
+    )
+    .fetch_one(&app.db.pool)
+    .await
+    .unwrap();
+
+    assert_eq!(indexes, 1);
+}

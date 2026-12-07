@@ -13,6 +13,7 @@ use uuid::Uuid;
 pub(crate) use device::Device;
 pub(crate) use gate::Gate;
 pub use tokens::Keys;
+pub(crate) use tokens::hash as hash_token;
 
 use crate::{
     AppState, clock,

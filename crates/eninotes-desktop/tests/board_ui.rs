@@ -1,9 +1,13 @@
 mod common;
 
-use common::ui::{UiTest, with_notes as harness};
+use common::{
+    TestStore,
+    ui::{UiTest, start, with_notes as harness},
+};
 use eframe::egui::{Pos2, pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use eninotes_desktop::{app::App, strings};
+use eninotes_proto::{NoteRow, PullResponse};
 
 fn first_titles(harness: &Harness<'_, App>, count: usize) -> Vec<String> {
     let cards = harness.state().board().notes();
@@ -217,4 +221,38 @@ fn drop_persists() {
     let stored = app.store().notes(notebook).unwrap();
     assert_eq!(stored[0].title, "Nota 3");
     assert_eq!(stored, app.board().notes());
+}
+
+#[test]
+fn a_note_from_claude_shows_a_badge() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    test.note(inbox, "mía", "texto");
+    let when = "2026-12-05T11:00:00.000Z".to_owned();
+    let pulled = NoteRow {
+        id: uuid::Uuid::now_v7().to_string(),
+        notebook_id: inbox.to_string(),
+        title: "de claude".into(),
+        body: "hola".into(),
+        position: "8180".into(),
+        pinned: false,
+        origin: "mcp".into(),
+        created_at: when.clone(),
+        updated_at: when,
+        deleted_at: None,
+        rev: 5,
+    };
+    test.store
+        .apply_pull(&PullResponse {
+            notebooks: vec![],
+            notes: vec![pulled],
+            next_since: 5,
+            has_more: false,
+        })
+        .unwrap();
+
+    let ui = start(test);
+
+    let badge = ui.get_by_label(strings::FROM_CLAUDE).rect();
+    assert!(ui.get_by_label("de claude").rect().contains_rect(badge));
 }

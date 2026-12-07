@@ -9,6 +9,8 @@ use eninotes_desktop::{
     sync::LiveSync,
     update::{LiveUpdates, release_config},
 };
+#[cfg(windows)]
+use eninotes_sync::{MCP_KEY_SERVICE, WindowsMcpKeys};
 use jiff::{Timestamp, ZonedDateTime};
 
 fn main() -> eframe::Result {
@@ -32,6 +34,7 @@ fn main() -> eframe::Result {
             app.enable_hotkey(&cc.egui_ctx);
             let sync = LiveSync::start(database, cc.egui_ctx.clone());
             let app = app.with_sync(Box::new(sync));
+            let app = offer_mcp(app);
             // A development build would offer the published installer over itself.
             let app = if cfg!(debug_assertions) {
                 app
@@ -45,6 +48,23 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// The MCP integration, with the server that is installed next to the app.
+#[cfg(windows)]
+fn offer_mcp(app: App) -> App {
+    let keys = WindowsMcpKeys::new(MCP_KEY_SERVICE);
+    let folder = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from))
+        .unwrap_or_default();
+    app.with_mcp(Box::new(keys), folder.join("eninotes-mcp.exe"))
+}
+
+// Only Windows is supported (SRS 1): elsewhere there is nowhere to keep the key.
+#[cfg(not(windows))]
+fn offer_mcp(app: App) -> App {
+    app
 }
 
 /// There is no window yet, so the system shows the message.

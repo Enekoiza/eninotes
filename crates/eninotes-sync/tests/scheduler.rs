@@ -210,3 +210,44 @@ fn a_round_with_a_refused_change_still_reports_what_it_did() {
         )
     );
 }
+
+#[test]
+fn a_management_job_runs_on_the_sync_thread() {
+    let scheduler = Scheduler::spawn_with_state(
+        Timing {
+            interval: Duration::from_secs(60),
+            debounce: DEBOUNCE,
+        },
+        0_usize,
+        |rounds| {
+            *rounds += 1;
+            Ok(Summary::default())
+        },
+        |_, _| {},
+    );
+    let (send, answers) = std::sync::mpsc::channel();
+    scheduler.run(move |rounds| {
+        let thread = std::thread::current().name().map(str::to_owned);
+        send.send((thread, *rounds)).unwrap();
+    });
+
+    let (thread, rounds) = answers.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    assert_eq!(thread.as_deref(), Some("eninotes-sync"));
+    // The job shares what the rounds use, and does not start one itself.
+    assert!(rounds <= 1);
+    wait_for("synced", || scheduler.status() == Status::Synced);
+}
+
+#[test]
+fn a_job_still_runs_while_signed_out() {
+    let scheduler =
+        Scheduler::spawn_with_state(timing(), (), |()| Err(Error::NotSignedIn), |_, _| {});
+    wait_for("signed out", || scheduler.status() == Status::SignedOut);
+    let (send, answers) = std::sync::mpsc::channel();
+
+    scheduler.run(move |()| send.send(()).unwrap());
+
+    answers.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(scheduler.status(), Status::SignedOut);
+}

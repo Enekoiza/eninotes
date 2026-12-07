@@ -131,8 +131,8 @@ pub(super) async fn pull(
 
     let notes: Vec<NoteRow> = if sizes.iter().any(|(rev, _)| *rev <= next_since) {
         sqlx::query_as::<_, NoteQuery>(
-            "SELECT id, notebook_id, title, body, position, pinned, created_at, updated_at,
-                 deleted_at, rev
+            "SELECT id, notebook_id, title, body, position, pinned, origin, created_at,
+                 updated_at, deleted_at, rev
              FROM notes WHERE user_id = ? AND rev > ? AND rev <= ? ORDER BY rev",
         )
         .bind(&device.user)
@@ -197,6 +197,7 @@ struct NoteQuery {
     body: String,
     position: String,
     pinned: bool,
+    origin: String,
     created_at: String,
     updated_at: String,
     deleted_at: Option<String>,
@@ -212,6 +213,7 @@ impl From<NoteQuery> for NoteRow {
             body: row.body,
             position: row.position,
             pinned: row.pinned,
+            origin: row.origin,
             created_at: row.created_at,
             updated_at: row.updated_at,
             deleted_at: row.deleted_at,

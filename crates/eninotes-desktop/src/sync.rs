@@ -11,13 +11,13 @@ use std::{
 };
 
 use eframe::egui::Context;
-use eninotes_proto::LoginRequest;
+use eninotes_proto::{LoginRequest, McpActivity, McpSettings, McpStatus};
 use eninotes_store::Store;
 #[cfg(windows)]
 use eninotes_sync::WindowsCredentials;
 use eninotes_sync::{
-    CredentialStore, Engine, Error, Failure, Guarded, Handover, HttpApi, Scheduler, Sessions,
-    Status, Summary, Timing, server_url,
+    CredentialStore, Engine, Error, Failure, Guarded, Handover, HttpApi, ManagementApi, Scheduler,
+    Sessions, Status, Summary, Timing, server_url,
 };
 
 /// What the sign-in dialog collects.
@@ -43,6 +43,32 @@ pub enum SignInError {
     Failed(Failure),
 }
 
+/// What the "Claude integration" screen asks of the server (SRS 8.3).
+#[derive(Clone, Debug, PartialEq)]
+pub enum McpRequest {
+    Load,
+    /// Turns the integration on, or replaces the key.
+    NewKey,
+    Revoke,
+    Save(McpSettings),
+}
+
+/// How the integration stands after a request.
+#[derive(Clone)]
+pub struct McpReply {
+    /// Only after [`McpRequest::NewKey`].
+    pub new_key: Option<String>,
+    pub status: McpStatus,
+    pub activity: Vec<McpActivity>,
+}
+
+#[derive(Debug)]
+pub enum McpError {
+    SignedOut,
+    Offline,
+    Failed(Failure),
+}
+
 pub trait SyncService {
     fn status(&self) -> Status;
     fn is_signed_in(&self) -> bool;
@@ -59,6 +85,16 @@ pub trait SyncService {
     /// Whether a round brought changes since the last call: the app reads
     /// them again.
     fn take_updates(&self) -> bool;
+    /// The server this PC is signed in to.
+    fn server_url(&self) -> Option<String> {
+        None
+    }
+    /// Starts a request about the MCP integration without waiting for the
+    /// server; `poll_manage` says how it went.
+    fn manage(&mut self, _request: McpRequest) {}
+    fn poll_manage(&mut self) -> Option<Result<McpReply, McpError>> {
+        None
+    }
 }
 
 /// The name of the Credential Manager entry (FR-SY-01).
@@ -76,6 +112,7 @@ type SessionEngine = Engine<HttpApi, Guarded<Credentials>>;
 /// A sign-in running on a thread of its own.
 struct Attempt {
     outcome: Receiver<Result<(SessionEngine, u64), SignInError>>,
+    url: String,
 }
 
 /// Syncs the database at `path` in a thread of its own, which has its own
@@ -84,13 +121,17 @@ pub struct LiveSync {
     path: PathBuf,
     context: Context,
     updates: Arc<AtomicBool>,
-    scheduler: Option<Scheduler>,
+    scheduler: Option<Scheduler<SessionEngine>>,
+    /// The server of the running session.
+    url: Option<String>,
     sessions: Sessions,
     /// Held by a round while it runs, and while a sign-in changes the store.
     rounds: Arc<Mutex<()>>,
     attempt: Option<Attempt>,
     /// An outcome known without asking the server.
     ready: Option<Result<(), SignInError>>,
+    /// Where the answer to the last request about MCP will arrive.
+    managing: Option<Receiver<Result<McpReply, McpError>>>,
 }
 
 impl LiveSync {
@@ -101,10 +142,12 @@ impl LiveSync {
             context,
             updates: Arc::default(),
             scheduler: None,
+            url: None,
             sessions: Sessions::default(),
             rounds: Arc::default(),
             attempt: None,
             ready: None,
+            managing: None,
         };
         live.resume_saved();
         live
@@ -133,20 +176,22 @@ impl LiveSync {
             let session = self.sessions.current();
             let credentials = self.sessions.guard(session, Self::credentials());
             let engine = Engine::new(HttpApi::new(&url), credentials);
+            self.url = Some(url);
             self.start_scheduler(engine, session);
         }
     }
 
-    fn start_scheduler(&mut self, mut engine: SessionEngine, session: u64) {
+    fn start_scheduler(&mut self, engine: SessionEngine, session: u64) {
         let path = self.path.clone();
         let updates = self.updates.clone();
         let context = self.context.clone();
         let sessions = self.sessions.clone();
         let rounds = self.rounds.clone();
         let mut store: Option<Store> = None;
-        self.scheduler = Some(Scheduler::spawn(
+        self.scheduler = Some(Scheduler::spawn_with_state(
             Timing::default(),
-            move || {
+            engine,
+            move |engine: &mut SessionEngine| {
                 let _turn = rounds.lock().unwrap_or_else(PoisonError::into_inner);
                 // A round of a session that has ended must not sync.
                 if !sessions.is_current(session) {
@@ -171,6 +216,39 @@ impl LiveSync {
                 context.request_repaint();
             },
         ));
+    }
+}
+
+/// Does what was asked and reads how the integration stands afterwards.
+fn perform(engine: &mut SessionEngine, request: &McpRequest) -> eninotes_sync::Result<McpReply> {
+    match request {
+        McpRequest::Load | McpRequest::NewKey => {}
+        McpRequest::Revoke => engine.manage(|api, token| api.revoke_mcp_key(token))?,
+        McpRequest::Save(settings) => {
+            engine.manage(|api, token| api.save_mcp_settings(token, settings))?;
+        }
+    }
+    let mut reply = McpReply {
+        new_key: None,
+        status: engine.manage(|api, token| api.mcp_status(token))?,
+        activity: engine.manage(|api, token| api.mcp_activity(token))?,
+    };
+    // Last, so that nothing can fail after it and lose the only sight of the key.
+    if *request == McpRequest::NewKey {
+        let key = engine.manage(|api, token| api.new_mcp_key(token))?.api_key;
+        reply.status.enabled = true;
+        reply.status.key_hint = key.get(key.len().saturating_sub(4)..).map(str::to_owned);
+        reply.new_key = Some(key);
+    }
+    Ok(reply)
+}
+
+fn mcp_error(error: Error) -> McpError {
+    eprintln!("MCP request failed: {error}");
+    match error {
+        Error::Unauthorized | Error::NotSignedIn => McpError::SignedOut,
+        Error::Offline(_) => McpError::Offline,
+        other => McpError::Failed(other.failure()),
     }
 }
 
@@ -226,6 +304,7 @@ impl SyncService for LiveSync {
         };
         let (path, rounds, context) =
             (self.path.clone(), self.rounds.clone(), self.context.clone());
+        let saved_url = url.clone();
         let (send, outcome) = mpsc::channel();
         // The server may take a while: the window must stay alive meanwhile.
         std::thread::spawn(move || {
@@ -253,7 +332,10 @@ impl SyncService for LiveSync {
             send.send(result).ok();
             context.request_repaint();
         });
-        self.attempt = Some(Attempt { outcome });
+        self.attempt = Some(Attempt {
+            outcome,
+            url: saved_url,
+        });
     }
 
     fn poll_sign_in(&mut self) -> Option<Result<(), SignInError>> {
@@ -261,6 +343,7 @@ impl SyncService for LiveSync {
             return Some(ready);
         }
         let attempt = self.attempt.as_ref()?;
+        let url = attempt.url.clone();
         let result = match attempt.outcome.try_recv() {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err(SignInError::Failed(Failure::Unexpected)),
@@ -270,6 +353,7 @@ impl SyncService for LiveSync {
         match result {
             Ok((engine, session)) if self.sessions.is_current(session) => {
                 // Replacing the scheduler stops the old one.
+                self.url = Some(url);
                 self.start_scheduler(engine, session);
                 Some(Ok(()))
             }
@@ -280,8 +364,10 @@ impl SyncService for LiveSync {
 
     fn sign_out(&mut self) {
         self.attempt = None;
+        self.managing = None;
         self.ready = None;
         self.scheduler = None;
+        self.url = None;
         // The notes stay; only the session goes.
         self.sessions.end(|| {
             Self::credentials().clear().ok();
@@ -290,5 +376,46 @@ impl SyncService for LiveSync {
 
     fn take_updates(&self) -> bool {
         self.updates.swap(false, Ordering::SeqCst)
+    }
+
+    fn server_url(&self) -> Option<String> {
+        self.url.clone()
+    }
+
+    fn manage(&mut self, request: McpRequest) {
+        let (send, answer) = mpsc::channel();
+        self.managing = Some(answer);
+        let Some(scheduler) = &self.scheduler else {
+            send.send(Err(McpError::SignedOut)).ok();
+            return;
+        };
+        let (sessions, rounds, context) = (
+            self.sessions.clone(),
+            self.rounds.clone(),
+            self.context.clone(),
+        );
+        let session = sessions.current();
+        // On the sync thread, which owns the tokens: two users of one refresh
+        // token would spend it twice.
+        scheduler.run(move |engine| {
+            let _turn = rounds.lock().unwrap_or_else(PoisonError::into_inner);
+            let result = if sessions.is_current(session) {
+                perform(engine, &request).map_err(mcp_error)
+            } else {
+                Err(McpError::SignedOut)
+            };
+            send.send(result).ok();
+            context.request_repaint();
+        });
+    }
+
+    fn poll_manage(&mut self) -> Option<Result<McpReply, McpError>> {
+        let result = match self.managing.as_ref()?.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(McpError::Failed(Failure::Unexpected)),
+            Ok(result) => result,
+        };
+        self.managing = None;
+        Some(result)
     }
 }

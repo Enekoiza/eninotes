@@ -4,6 +4,8 @@ use sqlx::MySqlPool;
 
 /// Change ids are kept this long, so a retried push is still a no-op.
 const CHANGE_ID_SECONDS: i64 = 7 * 24 * 60 * 60;
+/// The MCP activity log goes this far back (FR-MCP-09).
+const ACTIVITY_SECONDS: i64 = 90 * 24 * 60 * 60;
 
 /// What a purge removed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,5 +78,9 @@ pub async fn purge_expired(pool: &MySqlPool, now: i64) -> Result<Purged, sqlx::E
         .execute(pool)
         .await?
         .rows_affected();
+    sqlx::query("DELETE FROM mcp_activity WHERE at < ?")
+        .bind(now - ACTIVITY_SECONDS)
+        .execute(pool)
+        .await?;
     Ok(purged)
 }

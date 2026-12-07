@@ -33,6 +33,7 @@ macro_rules! problem_response {
 problem_response!(BadRequest, 400, "The request is not valid");
 problem_response!(Unauthorized, 401, "Missing, invalid or revoked credentials");
 problem_response!(NotFound, 404, "No such row or device");
+problem_response!(Forbidden, 403, "The key may not do this");
 problem_response!(Conflict, 409, "A row with this id already exists");
 problem_response!(
     Gone,
@@ -44,7 +45,7 @@ problem_response!(
     413,
     "A note body is larger than 1 MiB or the request is too big"
 );
-problem_response!(TooManyRequests, 429, "Too many sign-in attempts");
+problem_response!(TooManyRequests, 429, "Too many sign-ins or writes");
 
 #[derive(Debug)]
 pub struct ApiError {

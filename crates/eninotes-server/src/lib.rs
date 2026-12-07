@@ -8,6 +8,7 @@ pub mod config;
 pub mod db;
 mod devices;
 pub mod error;
+mod mcp;
 mod rate_limit;
 pub mod startup;
 pub mod sync;
@@ -46,12 +47,13 @@ impl AppState {
 /// The API as it describes itself (SRS 7.1).
 #[derive(OpenApi)]
 #[openapi(
-    info(title = "Eninotes sync API", description = "Sign-in, devices, push and pull."),
+    info(title = "Eninotes sync API", description = "Sign-in, devices, push, pull and the MCP integration."),
     modifiers(&BearerAuth)
 )]
 struct ApiDoc;
 
-/// Declares the `bearer` scheme the secured operations name.
+/// Declares the schemes the secured operations name: a device's access token
+/// (`bearer`) and the MCP key (`api_key`).
 struct BearerAuth;
 
 impl Modify for BearerAuth {
@@ -62,10 +64,10 @@ impl Modify for BearerAuth {
                 .bearer_format("JWT")
                 .build(),
         );
-        openapi
-            .components
-            .get_or_insert_with(Default::default)
-            .add_security_scheme("bearer", scheme);
+        let key = SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build());
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme("bearer", scheme);
+        components.add_security_scheme("api_key", key);
     }
 }
 
@@ -86,6 +88,7 @@ pub fn app(state: AppState) -> Router {
         .routes(routes!(health))
         .merge(devices::routes())
         .merge(sync::routes())
+        .merge(mcp::routes())
         .split_for_parts();
     let (auth, auth_api) = auth::routes();
     api.merge(auth_api);

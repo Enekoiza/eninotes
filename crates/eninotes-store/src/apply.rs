@@ -219,8 +219,8 @@ async fn apply_note(db: &mut SqliteConnection, row: &NoteRow) -> Result<()> {
         sqlx::query(
             "INSERT INTO notes
                  (id, notebook_id, title, body, position, pinned,
-                  created_at, updated_at, deleted_at, rev)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                  created_at, updated_at, deleted_at, rev, origin)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&row.id)
         .bind(&row.notebook_id)
@@ -232,6 +232,7 @@ async fn apply_note(db: &mut SqliteConnection, row: &NoteRow) -> Result<()> {
         .bind(&row.updated_at)
         .bind(&row.deleted_at)
         .bind(row.rev)
+        .bind(&row.origin)
         .execute(&mut *db)
         .await?;
         return Ok(());
@@ -246,7 +247,8 @@ async fn apply_note(db: &mut SqliteConnection, row: &NoteRow) -> Result<()> {
              pinned = CASE WHEN ?7 THEN pinned ELSE ?8 END,
              deleted_at = CASE WHEN ?9 THEN deleted_at ELSE ?10 END,
              updated_at = CASE WHEN ?11 THEN updated_at ELSE ?12 END,
-             rev = ?13
+             rev = ?13,
+             origin = ?15
          WHERE id = ?14",
     )
     .bind(pending.content)
@@ -263,6 +265,8 @@ async fn apply_note(db: &mut SqliteConnection, row: &NoteRow) -> Result<()> {
     .bind(&row.updated_at)
     .bind(row.rev)
     .bind(&row.id)
+    // Only the server decides it.
+    .bind(&row.origin)
     .execute(&mut *db)
     .await?;
     Ok(())
