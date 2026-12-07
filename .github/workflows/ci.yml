@@ -40,8 +40,8 @@ jobs:
             http://127.0.0.1:8200/v1/secret/data/eninotes/test
           echo '{"address":"http://127.0.0.1:8200","path":"secret/eninotes/test"}' \
             > crates/eninotes-server/test-vault.json
-      - run: cargo clippy --locked -p eninotes-core -p eninotes-proto -p eninotes-store -p eninotes-sync -p eninotes-server --all-targets -- -D warnings
-      - run: cargo test --locked -p eninotes-core -p eninotes-proto -p eninotes-store -p eninotes-sync -p eninotes-server
+      - run: cargo clippy --locked -p eninotes-core -p eninotes-proto -p eninotes-store -p eninotes-sync -p eninotes-mcp -p eninotes-server --all-targets -- -D warnings
+      - run: cargo test --locked -p eninotes-core -p eninotes-proto -p eninotes-store -p eninotes-sync -p eninotes-mcp -p eninotes-server
         env:
           VAULT_TOKEN: ci-root
 
@@ -53,8 +53,8 @@ jobs:
           persist-credentials: false
       - run: rustup update stable && rustup default stable
       - run: cargo fmt --all --check
-      - run: cargo clippy -p eninotes-desktop -p eninotes-store -p eninotes-sync --all-targets -- -D warnings
-      - run: cargo test -p eninotes-desktop -p eninotes-store -p eninotes-sync
+      - run: cargo clippy -p eninotes-desktop -p eninotes-store -p eninotes-sync -p eninotes-mcp --all-targets -- -D warnings
+      - run: cargo test -p eninotes-desktop -p eninotes-store -p eninotes-sync -p eninotes-mcp
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

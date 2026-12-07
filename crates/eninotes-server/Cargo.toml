@@ -26,6 +26,8 @@ utoipa-axum = "0.3.0"
 uuid = { version = "1.29.3", features = ["v7"] }
 
 [dev-dependencies]
+eninotes-mcp = { version = "0.1.0", path = "../eninotes-mcp" }
+rmcp = { version = "3.12.1", default-features = false, features = ["client"] }
 eninotes-store = { version = "0.1.0", path = "../eninotes-store" }
 eninotes-sync = { version = "0.1.0", path = "../eninotes-sync" }
 tempfile = "3.27.0"
