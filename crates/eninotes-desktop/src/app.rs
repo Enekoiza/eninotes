@@ -19,7 +19,7 @@ use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use uuid::Uuid;
 
 use crate::{
-    hotkey,
+    hotkey, mcp,
     store::{Error, Result, SearchHit, Store, Trash},
     strings,
     sync::{SignIn, SignInError, SyncService},
@@ -79,6 +79,10 @@ pub struct App {
     backups: Option<Backups>,
     /// Absent where there is nothing to update, as in most tests.
     updates: Option<Updates>,
+    /// Absent where the MCP integration is not offered, as in most tests.
+    pub(crate) mcp_setup: Option<mcp::Setup>,
+    /// The "Claude integration" screen, while on show.
+    pub(crate) mcp: Option<mcp::Screen>,
 }
 
 /// How often the app looks for a newer version.
@@ -136,6 +140,8 @@ impl App {
             sync: None,
             backups: None,
             updates: None,
+            mcp_setup: None,
+            mcp: None,
         })
     }
 
@@ -309,6 +315,7 @@ impl App {
         self.drop_stale_update_notice();
         capture::poll(self, ctx);
         self.guard_close(ctx);
+        self.poll_mcp();
         if self.sync.as_ref().is_some_and(|sync| sync.take_updates()) {
             // What arrived is not a local change: it must not trigger a round.
             self.refresh();
@@ -549,6 +556,7 @@ impl App {
 
     /// The query or its scope changed.
     pub(crate) fn search_changed(&mut self) {
+        self.mcp = None;
         // What was just typed must be findable.
         self.flush();
         self.trash = None;
@@ -556,6 +564,7 @@ impl App {
     }
 
     pub(crate) fn open_result(&mut self, notebook: Uuid, note: Uuid) {
+        self.mcp = None;
         // Leaving the results with text that cannot be saved would lose both.
         if !self.flush() {
             return;
@@ -565,6 +574,7 @@ impl App {
     }
 
     pub(crate) fn show_trash(&mut self) {
+        self.mcp = None;
         if !self.close_note() {
             return;
         }
@@ -738,6 +748,7 @@ impl App {
     }
 
     pub(crate) fn select_notebook(&mut self, id: Uuid) {
+        self.mcp = None;
         self.trash = None;
         self.query.clear();
         if id != self.notebook {

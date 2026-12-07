@@ -1,0 +1,269 @@
+//! The state of the "Claude integration" screen and the actions on it
+//! (SRS 8.3). The view is in `ui::mcp`.
+
+use std::path::PathBuf;
+
+use eninotes_core::note::MAX_BODY_BYTES;
+use eninotes_proto::{McpActivity, McpSettings, McpStatus, NotebookAccess};
+use eninotes_sync::{McpConnection, McpKeyStore};
+
+use crate::{
+    app::App,
+    strings,
+    sync::{McpError, McpReply, McpRequest},
+};
+
+const KEY_PREFIX: &str = "enk_";
+const MAX_WRITES_PER_MINUTE: i64 = 600;
+
+/// What the app needs to offer the integration.
+pub(crate) struct Setup {
+    /// Where `eninotes-mcp` looks for the key.
+    keys: Box<dyn McpKeyStore>,
+    pub server_binary: PathBuf,
+    /// A request is on its way: another one would lose its answer, which may
+    /// be the only sight of a new key.
+    pub waiting: bool,
+}
+
+/// The screen, while it is on show.
+#[derive(Default)]
+pub(crate) struct Screen {
+    /// What the server said, once it has.
+    pub view: Option<View>,
+    /// A key just generated: shown until the screen is left.
+    pub new_key: Option<String>,
+    /// What is typed in the field for an existing key.
+    pub pasted: String,
+    pub error: Option<String>,
+}
+
+pub(crate) struct View {
+    pub status: McpStatus,
+    pub activity: Vec<McpActivity>,
+    /// Whether this PC holds the current key.
+    pub here: bool,
+    pub draft: Draft,
+}
+
+/// The settings as they are being edited.
+pub(crate) struct Draft {
+    pub settings: McpSettings,
+    pub max_kb: String,
+    pub per_minute: String,
+}
+
+fn kilobytes(bytes: i64) -> String {
+    (bytes / 1024).max(1).to_string()
+}
+
+impl Draft {
+    fn new(settings: McpSettings) -> Self {
+        Self {
+            max_kb: kilobytes(settings.max_note_bytes),
+            per_minute: settings.writes_per_minute.to_string(),
+            settings,
+        }
+    }
+
+    /// Whether the notebook can be read and written.
+    pub fn access(&self, notebook: &str) -> (bool, bool) {
+        let restriction = self
+            .settings
+            .restrictions
+            .iter()
+            .find(|a| a.notebook_id == notebook);
+        restriction.map_or((true, true), |a| (a.read, a.write))
+    }
+
+    pub fn set_access(&mut self, notebook: &str, read: bool, write: bool) {
+        let restrictions = &mut self.settings.restrictions;
+        restrictions.retain(|a| a.notebook_id != notebook);
+        // Full access is the absence of a restriction.
+        if !(read && write) {
+            restrictions.push(NotebookAccess {
+                notebook_id: notebook.to_owned(),
+                read,
+                write,
+            });
+        }
+    }
+
+    /// The settings to save, or `None` if a limit is out of range.
+    fn checked(&self) -> Option<McpSettings> {
+        let mut settings = self.settings.clone();
+        // Left as it was, a size that is not whole kilobytes stays.
+        if self.max_kb != kilobytes(settings.max_note_bytes) {
+            let kb: i64 = self.max_kb.trim().parse().ok()?;
+            if !(1..=MAX_BODY_BYTES as i64 / 1024).contains(&kb) {
+                return None;
+            }
+            settings.max_note_bytes = kb * 1024;
+        }
+        settings.writes_per_minute = self.per_minute.trim().parse().ok()?;
+        (1..=MAX_WRITES_PER_MINUTE)
+            .contains(&settings.writes_per_minute)
+            .then_some(settings)
+    }
+}
+
+impl App {
+    /// Offers the "Claude integration" screen. `keys` is where `server_binary`,
+    /// the MCP server installed with the app, looks for its key.
+    pub fn with_mcp(mut self, keys: Box<dyn McpKeyStore>, server_binary: PathBuf) -> Self {
+        self.mcp_setup = Some(Setup {
+            keys,
+            server_binary,
+            waiting: false,
+        });
+        self
+    }
+
+    pub(crate) fn show_mcp(&mut self) {
+        self.query.clear();
+        self.trash = None;
+        self.mcp = Some(Screen::default());
+        self.mcp_request(McpRequest::Load);
+    }
+
+    pub(crate) fn mcp_request(&mut self, request: McpRequest) {
+        let (Some(setup), Some(sync)) = (self.mcp_setup.as_mut(), self.sync.as_mut()) else {
+            return;
+        };
+        if setup.waiting || !sync.is_signed_in() {
+            return;
+        }
+        if let Some(screen) = &mut self.mcp {
+            screen.error = None;
+        }
+        setup.waiting = true;
+        sync.manage(request);
+    }
+
+    /// Deals with the answer, whether the screen is still open or not.
+    pub(crate) fn poll_mcp(&mut self) {
+        let waiting = self.mcp_setup.as_ref().is_some_and(|setup| setup.waiting);
+        if !waiting {
+            return;
+        }
+        let Some(result) = self.sync.as_mut().and_then(|sync| sync.poll_manage()) else {
+            return;
+        };
+        if let Some(setup) = &mut self.mcp_setup {
+            setup.waiting = false;
+        }
+        match result {
+            Ok(reply) => self.mcp_answered(reply),
+            Err(error) => {
+                if let Some(screen) = &mut self.mcp {
+                    screen.error = Some(match error {
+                        McpError::SignedOut => strings::MCP_SIGN_IN_FIRST.to_owned(),
+                        McpError::Offline => strings::SIGN_IN_OFFLINE.to_owned(),
+                        McpError::Failed(failure) => strings::mcp_failed(failure),
+                    });
+                }
+            }
+        }
+    }
+
+    fn mcp_answered(&mut self, reply: McpReply) {
+        let McpReply {
+            new_key,
+            status,
+            activity,
+        } = reply;
+        let server_url = self.sync.as_ref().and_then(|sync| sync.server_url());
+        let Some(setup) = &self.mcp_setup else {
+            return;
+        };
+        let saved = match (&new_key, server_url) {
+            (Some(api_key), Some(server_url)) => setup.keys.save(&McpConnection {
+                server_url,
+                api_key: api_key.clone(),
+            }),
+            // A key that no longer opens anything is not kept.
+            _ if !status.enabled => setup.keys.clear(),
+            _ => Ok(()),
+        };
+        let here = self.holds_current_key(&status);
+        let Some(screen) = &mut self.mcp else {
+            return;
+        };
+        if !status.enabled {
+            screen.new_key = None;
+        }
+        if new_key.is_some() {
+            screen.new_key = new_key;
+        }
+        screen.error = saved.err().map(|error| {
+            eprintln!("cannot keep the MCP key: {error}");
+            strings::mcp_failed(error.failure())
+        });
+        screen.view = Some(View {
+            draft: Draft::new(status.settings.clone()),
+            status,
+            activity,
+            here,
+        });
+    }
+
+    fn holds_current_key(&self, status: &McpStatus) -> bool {
+        let Some(setup) = &self.mcp_setup else {
+            return false;
+        };
+        match (setup.keys.load(), &status.key_hint) {
+            (Ok(Some(connection)), Some(hint)) => connection.api_key.ends_with(hint),
+            _ => false,
+        }
+    }
+
+    /// Keeps on this PC a key generated on another one.
+    pub(crate) fn paste_mcp_key(&mut self) {
+        let server_url = self.sync.as_ref().and_then(|sync| sync.server_url());
+        let (Some(setup), Some(screen), Some(server_url)) =
+            (&self.mcp_setup, self.mcp.as_mut(), server_url)
+        else {
+            return;
+        };
+        let Some(view) = screen.view.as_mut() else {
+            return;
+        };
+        let api_key = screen.pasted.trim().to_owned();
+        let current = view
+            .status
+            .key_hint
+            .as_deref()
+            .is_some_and(|hint| api_key.starts_with(KEY_PREFIX) && api_key.ends_with(hint));
+        if !current {
+            screen.error = Some(strings::MCP_WRONG_KEY.to_owned());
+            return;
+        }
+        match setup.keys.save(&McpConnection {
+            server_url,
+            api_key,
+        }) {
+            Ok(()) => {
+                view.here = true;
+                screen.pasted.clear();
+                screen.error = None;
+            }
+            Err(error) => {
+                eprintln!("cannot keep the MCP key: {error}");
+                screen.error = Some(strings::mcp_failed(error.failure()));
+            }
+        }
+    }
+
+    pub(crate) fn save_mcp_settings(&mut self) {
+        let Some(screen) = &mut self.mcp else {
+            return;
+        };
+        let Some(view) = &screen.view else {
+            return;
+        };
+        match view.draft.checked() {
+            Some(settings) => self.mcp_request(McpRequest::Save(settings)),
+            None => screen.error = Some(strings::MCP_BAD_LIMITS.to_owned()),
+        }
+    }
+}

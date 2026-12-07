@@ -4,6 +4,7 @@ mod board;
 pub mod capture;
 pub mod dialog;
 pub mod editor;
+mod mcp;
 mod search;
 pub mod settings;
 mod sidebar;
@@ -51,6 +52,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     CentralPanel::default().show(ui, |ui| {
         if !app.query.is_empty() {
             search::show(app, ui);
+            return;
+        }
+        if app.mcp.is_some() {
+            mcp::show(app, ui);
             return;
         }
         if app.trash.is_some() {

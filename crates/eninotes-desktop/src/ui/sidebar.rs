@@ -34,6 +34,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             app.export(None);
             ui.ctx().request_repaint();
         }
+        if app.mcp_setup.is_some()
+            && ui
+                .selectable_label(app.mcp.is_some(), strings::MCP)
+                .clicked()
+        {
+            app.show_mcp();
+        }
         if ui
             .selectable_label(app.trash.is_some(), strings::TRASH)
             .clicked()

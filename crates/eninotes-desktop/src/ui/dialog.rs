@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::{
     app::App,
     strings,
-    sync::{SignIn, SignInError},
+    sync::{McpRequest, SignIn, SignInError},
 };
 
 pub enum Dialog {
@@ -22,6 +22,8 @@ pub enum Dialog {
         name: String,
     },
     EmptyTrash,
+    /// Asks before revoking the MCP key (FR-MCP-01).
+    DisableMcp,
     /// Asks before closing the window with text that could not be saved.
     CloseUnsaved,
     /// Signs this PC in to the sync server (FR-SY-01).
@@ -123,6 +125,10 @@ pub fn show(app: &mut App, ctx: &Context) {
             ui.label(strings::CONFIRM_EMPTY_TRASH);
             buttons(ui, strings::DELETE_FOR_GOOD, true, true)
         }
+        Dialog::DisableMcp => {
+            ui.label(strings::MCP_CONFIRM_DISABLE);
+            buttons(ui, strings::MCP_DISABLE_CONFIRM, true, true)
+        }
         Dialog::CloseUnsaved => {
             ui.label(strings::CLOSE_UNSAVED);
             buttons(ui, strings::CLOSE_ANYWAY, true, true)
@@ -164,6 +170,7 @@ pub fn show(app: &mut App, ctx: &Context) {
             } => app.rename_notebook(id, &name),
             Dialog::DeleteNotebook { id, .. } => app.delete_notebook(id),
             Dialog::EmptyTrash => app.empty_trash(),
+            Dialog::DisableMcp => app.mcp_request(McpRequest::Revoke),
             Dialog::CloseUnsaved => {
                 app.close_anyway = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
