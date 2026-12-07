@@ -143,6 +143,17 @@ pub const SYNC_NOW: &str = "Sincronizar ahora";
 pub const SIGN_IN: &str = "Iniciar sesión…";
 pub const SIGN_OUT: &str = "Cerrar sesión";
 
+pub const UPDATE_INSTALL: &str = "Instalar y reiniciar";
+pub const UPDATE_INSTALLING: &str = "Instalando la actualización…";
+pub const UPDATE_FAILED: &str = "No se ha podido instalar la actualización";
+pub const UPDATE_RETRY: &str = "Reintentar";
+pub const UPDATE_UNSAVED: &str =
+    "No se puede instalar la actualización mientras la nota abierta no se haya guardado";
+
+pub fn update_available(version: &str) -> String {
+    format!("Hay una versión nueva: {version}")
+}
+
 /// Why a sync or a sign-in failed, in words for the user.
 pub fn failure_reason(failure: Failure) -> String {
     match failure {

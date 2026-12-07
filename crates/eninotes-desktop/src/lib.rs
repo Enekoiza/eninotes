@@ -6,3 +6,4 @@ pub mod strings;
 pub mod sync;
 pub mod transfer;
 mod ui;
+pub mod update;

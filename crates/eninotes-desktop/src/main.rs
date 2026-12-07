@@ -3,8 +3,13 @@
 use std::path::PathBuf;
 
 use eframe::egui::ViewportBuilder;
-use eninotes_desktop::{app::App, strings, sync::LiveSync};
-use jiff::ZonedDateTime;
+use eninotes_desktop::{
+    app::App,
+    strings,
+    sync::LiveSync,
+    update::{LiveUpdates, release_config},
+};
+use jiff::{Timestamp, ZonedDateTime};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -26,7 +31,14 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             app.enable_hotkey(&cc.egui_ctx);
             let sync = LiveSync::start(database, cc.egui_ctx.clone());
-            Ok(Box::new(app.with_sync(Box::new(sync))))
+            let version = env!("CARGO_PKG_VERSION")
+                .parse()
+                .expect("the package version is valid");
+            let updates = LiveUpdates::start(release_config(), version, cc.egui_ctx.clone());
+            let app = app
+                .with_sync(Box::new(sync))
+                .with_updates(Box::new(updates), Box::new(Timestamp::now));
+            Ok(Box::new(app))
         }),
     )
 }
