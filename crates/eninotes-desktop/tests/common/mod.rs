@@ -89,3 +89,22 @@ pub fn sql(dir: &Path, statement: &'static str) {
         db.close().await.unwrap();
     });
 }
+
+/// The stored body of the note with this title.
+pub fn body_of(dir: &Path, title: &str) -> String {
+    let options = SqliteConnectOptions::new().filename(dir.join("eninotes.db"));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut db = options.connect().await.unwrap();
+        let body = sqlx::query_scalar("SELECT body FROM notes WHERE title = ?")
+            .bind(title)
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+        body
+    })
+}

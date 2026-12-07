@@ -2,6 +2,7 @@
 //! reads and writes, driven by a private runtime.
 
 mod apply;
+mod backup;
 mod error;
 mod notebooks;
 mod notes;

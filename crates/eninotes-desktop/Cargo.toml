@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+cargo-packager-updater = "0.2.3"
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "web_screen_reader", "x11"] }
 egui_commonmark = "0.27.0"
 eninotes-core = { version = "0.1.0", path = "../eninotes-core" }
@@ -22,3 +23,15 @@ uuid = "1.29.3"
 [dev-dependencies]
 egui_kittest = "0.38.0"
 tempfile = "3.27.0"
+
+[package.metadata.packager]
+productName = "Eninotes"
+identifier = "com.enizama.eninotes"
+publisher = "Eneko Martin"
+description = "Notas en tarjetas con sincronización propia."
+formats = ["wix"]
+icons = ["assets/icon.ico"]
+beforePackagingCommand = "cargo build --release --locked -p eninotes-desktop"
+
+[package.metadata.packager.wix]
+languages = ["es-ES"]

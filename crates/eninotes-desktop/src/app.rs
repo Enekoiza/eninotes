@@ -15,7 +15,7 @@ use eninotes_core::{
     position::Position,
 };
 use global_hotkey::GlobalHotKeyManager;
-use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use uuid::Uuid;
 
 use crate::{
@@ -30,6 +30,7 @@ use crate::{
         editor::{self, Editor, Tab},
         settings,
     },
+    update::{UpdateService, UpdateState},
 };
 
 const EXCERPT_LINES: usize = 4;
@@ -74,6 +75,26 @@ pub struct App {
     pub(crate) error: Option<String>,
     /// Absent where there is nothing to sync with, as in most tests.
     pub(crate) sync: Option<Box<dyn SyncService>>,
+    /// Absent where no copies are wanted, as in most tests.
+    backups: Option<Backups>,
+    /// Absent where there is nothing to update, as in most tests.
+    updates: Option<Updates>,
+}
+
+/// How often the app looks for a newer version.
+const UPDATE_CHECK_EVERY: SignedDuration = SignedDuration::from_hours(24);
+
+struct Updates {
+    service: Box<dyn UpdateService>,
+    now: Box<dyn Fn() -> Timestamp>,
+    last_check: Option<Timestamp>,
+}
+
+/// Where the daily copies go, and the last day one was tried for.
+struct Backups {
+    folder: PathBuf,
+    today: Box<dyn Fn() -> Date>,
+    last_tried: Option<Date>,
 }
 
 impl App {
@@ -113,6 +134,8 @@ impl App {
             excerpts: HashMap::new(),
             error: None,
             sync: None,
+            backups: None,
+            updates: None,
         })
     }
 
@@ -127,6 +150,123 @@ impl App {
                 tell(&strings::startup_failed(&folder.display().to_string()));
                 None
             }
+        }
+    }
+
+    /// Keeps a daily copy of the database in `folder` (NFR-06): one now, and
+    /// another whenever `today` turns a new day while the app is open. A copy
+    /// that cannot be made is reported on the error output and tried again
+    /// the next day; it never stops the app.
+    pub fn with_backups(mut self, folder: PathBuf, today: Box<dyn Fn() -> Date>) -> Self {
+        self.backups = Some(Backups {
+            folder,
+            today,
+            last_tried: None,
+        });
+        self.back_up();
+        self
+    }
+
+    fn back_up(&mut self) {
+        let Some(backups) = self.backups.as_mut() else {
+            return;
+        };
+        let today = (backups.today)();
+        if backups.last_tried == Some(today) {
+            return;
+        }
+        backups.last_tried = Some(today);
+        if let Err(e) = self.store.backup_daily(&backups.folder, today) {
+            eprintln!("cannot back up the database: {e}");
+        }
+    }
+
+    /// Looks for a newer version now and every 24 hours, and offers it in
+    /// the status bar. `now` tells the time.
+    pub fn with_updates(
+        mut self,
+        service: Box<dyn UpdateService>,
+        now: Box<dyn Fn() -> Timestamp>,
+    ) -> Self {
+        self.updates = Some(Updates {
+            service,
+            now,
+            last_check: None,
+        });
+        self.check_for_updates();
+        self
+    }
+
+    fn check_for_updates(&mut self) {
+        let Some(updates) = self.updates.as_mut() else {
+            return;
+        };
+        let now = (updates.now)();
+        let due = updates
+            .last_check
+            .is_none_or(|last| now.duration_since(last) >= UPDATE_CHECK_EVERY);
+        if due {
+            updates.last_check = Some(now);
+            updates.service.check();
+        }
+    }
+
+    pub(crate) fn update_state(&self) -> Option<UpdateState> {
+        self.updates.as_ref().map(|u| u.service.state())
+    }
+
+    /// Downloads the new version, after saving what is open. Nothing is
+    /// downloaded if that cannot be saved: the app is about to restart.
+    /// `finish_update` saves again right before installing.
+    pub(crate) fn install_update(&mut self) {
+        if !self.flush() {
+            // Not `error`: the failing autosave rewrites that every frame.
+            self.notice = Some(strings::UPDATE_UNSAVED.to_owned());
+            return;
+        }
+        self.clear_update_notice();
+        if let Some(updates) = &self.updates {
+            updates.service.install();
+        }
+    }
+
+    /// Takes away the notice that an install waits for a save, and no other.
+    fn clear_update_notice(&mut self) {
+        if self.notice.as_deref() == Some(strings::UPDATE_UNSAVED) {
+            self.notice = None;
+        }
+    }
+
+    /// The notice that an install waits for a save goes once nothing is
+    /// unsaved, or once no install can be waiting for one.
+    fn drop_stale_update_notice(&mut self) {
+        let unsaved = self.editor.as_ref().is_some_and(|e| e.unsaved.is_some());
+        let waiting = matches!(
+            self.update_state(),
+            Some(UpdateState::Available { .. } | UpdateState::Failed | UpdateState::ReadyToInstall)
+        );
+        if !unsaved || !waiting {
+            self.clear_update_notice();
+        }
+    }
+
+    /// Installs a downloaded version once what is open is saved and no quick
+    /// capture holds text; the app ends there. Until then, the install waits.
+    fn finish_update(&mut self) {
+        if self.update_state() != Some(UpdateState::ReadyToInstall) {
+            return;
+        }
+        // Closing now would lose what the capture holds; it ends with Save or Cancel.
+        if self.capture.as_ref().is_some_and(Capture::has_text) {
+            return;
+        }
+        if !self.flush() {
+            self.notice = Some(strings::UPDATE_UNSAVED.to_owned());
+            return;
+        }
+        self.clear_update_notice();
+        if let Some(updates) = &self.updates {
+            updates.service.finish_install();
         }
     }
 
@@ -163,6 +303,10 @@ impl App {
     /// due saves, the capture hotkey and the close guard.
     pub fn tick(&mut self, ctx: &Context) {
         editor::autosave(self, ctx);
+        self.back_up();
+        self.check_for_updates();
+        self.finish_update();
+        self.drop_stale_update_notice();
         capture::poll(self, ctx);
         self.guard_close(ctx);
         if self.sync.as_ref().is_some_and(|sync| sync.take_updates()) {

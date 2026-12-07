@@ -9,6 +9,7 @@ pub mod settings;
 mod sidebar;
 mod sync;
 mod trash;
+mod update;
 
 use eframe::egui::{CentralPanel, Panel, ScrollArea, Ui};
 
@@ -26,6 +27,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
     }
     sync::status_bar(app, ui);
+    update::status_bar(app, ui);
     if let Some(notice) = app.notice.clone() {
         Panel::bottom("notice").show(ui, |ui| {
             ui.horizontal(|ui| {
