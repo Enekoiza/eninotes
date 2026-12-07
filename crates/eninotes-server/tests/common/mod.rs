@@ -63,11 +63,13 @@ impl TestApp {
         bootstrap::ensure_account(&test_db.pool, Some(&account))
             .await
             .expect("create the account");
-        let router = eninotes_server::app(AppState::new(test_db.pool.clone(), JWT_SECRET));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind a port");
-        let address = format!("http://{}", listener.local_addr().expect("address"));
+        let listening = listener.local_addr().expect("address");
+        let state = AppState::new(test_db.pool.clone(), JWT_SECRET).with_remote_mcp(listening);
+        let router = eninotes_server::app(state);
+        let address = format!("http://{listening}");
         let app = Self {
             db: test_db,
             client: reqwest::Client::new(),
@@ -108,9 +110,18 @@ impl TestApp {
 
     /// Generates (or rotates) the MCP API key.
     pub async fn mcp_key(&self, token: &str) -> String {
+        self.new_key("/v1/mcp/key", token).await
+    }
+
+    /// Generates (or rotates) the key of the claude.ai connector.
+    pub async fn mcp_remote_key(&self, token: &str) -> String {
+        self.new_key("/v1/mcp/remote-key", token).await
+    }
+
+    async fn new_key(&self, path: &str, token: &str) -> String {
         let response = self
             .client
-            .post(self.url("/v1/mcp/key"))
+            .post(self.url(path))
             .bearer_auth(token)
             .send()
             .await

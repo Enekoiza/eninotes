@@ -46,6 +46,8 @@ pub trait ManagementApi {
     fn save_mcp_settings(&self, access_token: &str, settings: &McpSettings) -> Result<McpSettings>;
     fn new_mcp_key(&self, access_token: &str) -> Result<McpKeyResponse>;
     fn revoke_mcp_key(&self, access_token: &str) -> Result<()>;
+    fn new_mcp_remote_key(&self, access_token: &str) -> Result<McpKeyResponse>;
+    fn revoke_mcp_remote_key(&self, access_token: &str) -> Result<()>;
     fn mcp_activity(&self, access_token: &str) -> Result<Vec<McpActivity>>;
 }
 
@@ -196,6 +198,26 @@ impl ManagementApi for HttpApi {
         accepted(
             self.client
                 .delete(self.url("/v1/mcp/key"))
+                .bearer_auth(access_token)
+                .send(),
+        )?;
+        Ok(())
+    }
+
+    fn new_mcp_remote_key(&self, access_token: &str) -> Result<McpKeyResponse> {
+        read(
+            self.client
+                .post(self.url("/v1/mcp/remote-key"))
+                .bearer_auth(access_token)
+                .send(),
+        )
+    }
+
+    fn revoke_mcp_remote_key(&self, access_token: &str) -> Result<()> {
+        // The answer has no body.
+        accepted(
+            self.client
+                .delete(self.url("/v1/mcp/remote-key"))
                 .bearer_auth(access_token)
                 .send(),
         )?;

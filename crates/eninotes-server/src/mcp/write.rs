@@ -18,7 +18,10 @@ use eninotes_proto::{
 use sqlx::{MySql, MySqlConnection, Transaction};
 use uuid::Uuid;
 
-use super::{access, activity, key::McpClient};
+use super::{
+    access, activity,
+    key::{KeyKind, McpClient},
+};
 use crate::{
     AppState, clock,
     error::{
@@ -124,13 +127,22 @@ impl Write {
     /// Records the activity and makes everything permanent.
     async fn finish(
         mut self,
-        user: &str,
+        client: &McpClient,
         tool: McpTool,
         note: Option<&str>,
         title: &str,
     ) -> Result<(), ApiError> {
-        activity::record(&mut self.tx, user, self.now, tool, note, title).await?;
-        sync::save_rev(&mut self.tx, user, self.rev).await?;
+        activity::record(
+            &mut self.tx,
+            &client.user,
+            client.kind,
+            self.now,
+            tool,
+            note,
+            title,
+        )
+        .await?;
+        sync::save_rev(&mut self.tx, &client.user, self.rev).await?;
         self.tx.commit().await?;
         Ok(())
     }
@@ -142,12 +154,17 @@ impl Write {
 /// waits for one in progress, and holds the key until the write commits, so a
 /// rotation cannot pass it.
 async fn author(tx: &mut MySqlConnection, client: &McpClient) -> Result<String, ApiError> {
-    let current: Option<i32> =
-        sqlx::query_scalar("SELECT 1 FROM mcp_keys WHERE user_id = ? AND id = ? FOR SHARE")
-            .bind(&client.user)
-            .bind(&client.key_id)
-            .fetch_optional(tx)
-            .await?;
+    // Only the table of this key is locked, so a write with one key never holds
+    // back the rotation of the other.
+    let check = match client.kind {
+        KeyKind::Local => "SELECT 1 FROM mcp_keys WHERE user_id = ? AND id = ? FOR SHARE",
+        KeyKind::Remote => "SELECT 1 FROM mcp_remote_keys WHERE user_id = ? AND id = ? FOR SHARE",
+    };
+    let current: Option<i32> = sqlx::query_scalar(check)
+        .bind(&client.user)
+        .bind(&client.key_id)
+        .fetch_optional(tx)
+        .await?;
     current
         .map(|_| client.key_id.clone())
         .ok_or_else(ApiError::unauthorized)
@@ -256,7 +273,7 @@ pub(super) async fn create_note(
     .execute(&mut *write.tx)
     .await?;
     write
-        .finish(&client.user, McpTool::CreateNote, Some(&id), &request.title)
+        .finish(&client, McpTool::CreateNote, Some(&id), &request.title)
         .await?;
     Ok((
         StatusCode::CREATED,
@@ -328,7 +345,7 @@ pub(super) async fn edit_note(
     .execute(&mut *write.tx)
     .await?;
     let title_shown = sent_title || access::can_read(&write.settings, &notebook);
-    write.finish(&client.user, tool, Some(&id), &title).await?;
+    write.finish(&client, tool, Some(&id), &title).await?;
     Ok(Json(McpWritten {
         id,
         notebook_id: notebook,
@@ -391,7 +408,7 @@ pub(super) async fn create_notebook(
     .execute(&mut *write.tx)
     .await?;
     write
-        .finish(&client.user, McpTool::CreateNotebook, None, name)
+        .finish(&client, McpTool::CreateNotebook, None, name)
         .await?;
     Ok((
         StatusCode::CREATED,

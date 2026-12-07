@@ -34,6 +34,7 @@ struct Server {
     /// What every request answers while set.
     fails: Option<fn() -> McpError>,
     hint: Option<String>,
+    remote_hint: Option<String>,
     settings: McpSettings,
     activity: Vec<McpActivity>,
     requests: Vec<McpRequest>,
@@ -109,7 +110,7 @@ impl SyncService for Fake {
     fn manage(&mut self, request: McpRequest) {
         self.with(|s| {
             s.requests.push(request.clone());
-            let mut new_key = None;
+            let (mut new_key, mut new_remote_key) = (None, None);
             match request {
                 McpRequest::Load => {}
                 McpRequest::NewKey => {
@@ -117,15 +118,22 @@ impl SyncService for Fake {
                     s.hint = Some("beef".into());
                 }
                 McpRequest::Revoke => s.hint = None,
+                McpRequest::NewRemoteKey => {
+                    new_remote_key = Some(key("f00d"));
+                    s.remote_hint = Some("f00d".into());
+                }
+                McpRequest::RevokeRemoteKey => s.remote_hint = None,
                 McpRequest::Save(settings) => s.settings = settings,
             }
             let reply = match s.fails {
                 Some(error) => Err(error()),
                 None => Ok(McpReply {
                     new_key,
+                    new_remote_key,
                     status: McpStatus {
                         enabled: s.hint.is_some(),
                         key_hint: s.hint.clone(),
+                        remote_key_hint: s.remote_hint.clone(),
                         settings: s.settings.clone(),
                     },
                     activity: s.activity.clone(),
@@ -354,18 +362,30 @@ fn copies_the_config_snippet() {
 fn lists_the_activity() {
     let fake = Fake::enabled("cafe");
     fake.with(|s| {
-        s.activity = vec![McpActivity {
-            // 2026-12-05T10:00:00Z
-            at: 1_796_464_800,
-            tool: McpTool::AppendToNote,
-            note_id: None,
-            title: "Compra".into(),
-        }];
+        s.activity = vec![
+            McpActivity {
+                // 2026-12-05T10:00:00Z
+                at: 1_796_464_800,
+                tool: McpTool::AppendToNote,
+                note_id: None,
+                title: "Compra".into(),
+                remote: false,
+            },
+            McpActivity {
+                at: 1_796_464_800,
+                tool: McpTool::CreateNote,
+                note_id: None,
+                title: "Informe".into(),
+                remote: true,
+            },
+        ];
     });
     let ui = open(&fake, &Keys::default());
 
-    let line = "5 dic 2026, 10:00 · Añadir texto a una nota · Compra";
+    let line = "5 dic 2026, 10:00 · Tus equipos · Añadir texto a una nota · Compra";
     assert!(ui.query_by_label(line).is_some());
+    let remote = "5 dic 2026, 10:00 · claude.ai · Crear notas · Informe";
+    assert!(ui.query_by_label(remote).is_some());
     assert!(ui.query_by_label(strings::MCP_NO_ACTIVITY).is_none());
 }
 
@@ -576,4 +596,98 @@ fn an_unseen_key_of_the_old_account_is_dropped_on_switch() {
     click(&mut ui, strings::MCP);
 
     assert!(ui.query_by_label(&key("beef")).is_none());
+}
+
+#[test]
+fn the_remote_key_is_shown_once_and_never_stored_on_this_pc() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let mut ui = open(&fake, &keys);
+    assert!(ui.query_by_label(strings::MCP_REMOTE_OFF).is_some());
+
+    click(&mut ui, strings::MCP_REMOTE_ENABLE);
+
+    assert!(ui.query_by_label(&key("f00d")).is_some());
+    assert!(
+        ui.query_by_label(&strings::mcp_remote_enabled("f00d"))
+            .is_some()
+    );
+    assert!(
+        ui.query_by_label("claude.ai puede acceder con la clave que termina en «f00d»")
+            .is_some()
+    );
+    assert_eq!(stored(&keys), None);
+    // The local integration is untouched.
+    assert!(ui.query_by_label(strings::MCP_OFF).is_some());
+
+    click(&mut ui, strings::TRASH);
+    click(&mut ui, strings::MCP);
+    assert!(ui.query_by_label(&key("f00d")).is_none());
+}
+
+#[test]
+fn revoking_the_remote_key_asks_first_and_keeps_the_local_one() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let mut ui = open(&fake, &keys);
+    click(&mut ui, strings::MCP_ENABLE);
+    click(&mut ui, strings::MCP_REMOTE_ENABLE);
+
+    click(&mut ui, strings::MCP_REMOTE_REVOKE);
+    click(&mut ui, strings::CANCEL);
+    assert!(fake.with(|s| s.remote_hint.is_some()));
+
+    click(&mut ui, strings::MCP_REMOTE_REVOKE);
+    click(&mut ui, strings::MCP_REMOTE_REVOKE_CONFIRM);
+
+    assert!(fake.with(|s| s.remote_hint.is_none() && s.hint.is_some()));
+    assert_eq!(stored(&keys), Some(key("beef")));
+    assert!(ui.query_by_label(&key("f00d")).is_none());
+    assert!(ui.query_by_label(strings::MCP_REMOTE_OFF).is_some());
+}
+
+#[test]
+fn copies_the_connector_url_and_key() {
+    let mut ui = open(&Fake::default(), &Keys::default());
+    click(&mut ui, strings::MCP_REMOTE_ENABLE);
+
+    let url = copied_by(&mut ui, strings::MCP_COPY_REMOTE_URL);
+    let secret = copied_by(&mut ui, strings::MCP_COPY_REMOTE_KEY);
+
+    assert_eq!(url, format!("{URL}/mcp"));
+    assert_eq!(secret, key("f00d"));
+}
+
+#[test]
+fn a_remote_key_made_while_away_is_shown_on_return() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let mut ui = open(&fake, &keys);
+
+    fake.with(|s| s.hold = true);
+    click(&mut ui, strings::MCP_REMOTE_ENABLE);
+    click(&mut ui, strings::TRASH);
+    release(&fake);
+    ui.run();
+
+    click(&mut ui, strings::MCP);
+    assert!(ui.query_by_label(&key("f00d")).is_some());
+
+    click(&mut ui, strings::TRASH);
+    click(&mut ui, strings::MCP);
+    assert!(ui.query_by_label(&key("f00d")).is_none());
+}
+
+#[test]
+fn signing_out_drops_an_unseen_remote_key() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let mut ui = open(&fake, &keys);
+
+    fake.with(|s| s.hold = true);
+    click(&mut ui, strings::MCP_REMOTE_ENABLE);
+    click(&mut ui, strings::TRASH);
+    release(&fake);
+    ui.run();
+    click(&mut ui, strings::SIGN_OUT);
+    fake.with(|s| s.signed_out = false);
+    click(&mut ui, strings::MCP);
+
+    assert!(ui.query_by_label(&key("f00d")).is_none());
 }

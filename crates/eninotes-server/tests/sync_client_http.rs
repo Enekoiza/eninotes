@@ -141,3 +141,26 @@ fn manages_the_integration_with_the_device_session() {
         Err(Error::NotSignedIn)
     ));
 }
+
+#[test]
+fn manages_the_remote_key() {
+    let (_runtime, _app, api) = start();
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::open(&folder.path().join("eninotes.db")).unwrap();
+    let mut engine = Engine::new(api, MemoryCredentials::default());
+    engine.login(&store, &credentials("portátil")).unwrap();
+
+    let key = engine
+        .manage(|api, token| api.new_mcp_remote_key(token))
+        .unwrap()
+        .api_key;
+    let status = engine.manage(|api, token| api.mcp_status(token)).unwrap();
+
+    assert!(key.ends_with(status.remote_key_hint.as_deref().unwrap()));
+    assert!(!status.enabled);
+    engine
+        .manage(|api, token| api.revoke_mcp_remote_key(token))
+        .unwrap();
+    let status = engine.manage(|api, token| api.mcp_status(token)).unwrap();
+    assert_eq!(status.remote_key_hint, None);
+}

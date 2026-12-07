@@ -2,10 +2,11 @@
 
 use std::time::Duration;
 
-use eninotes_sync::McpConnection;
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::Connection;
 
 /// A request: the segments of its path and what goes with them.
 pub(crate) enum Method<'a> {
@@ -43,10 +44,14 @@ impl Api {
         Self(client)
     }
 
+    pub fn with_client(client: Client) -> Self {
+        Self(client)
+    }
+
     /// The body of a successful answer, or why there is none.
     pub async fn send(
         &self,
-        connection: &McpConnection,
+        connection: &Connection,
         method: Method<'_>,
     ) -> Result<String, String> {
         let url = |segments: &[&str]| -> Result<Url, String> {
@@ -78,8 +83,8 @@ impl Api {
         let status = response.status();
         if status == StatusCode::UNAUTHORIZED {
             return Err(
-                "Eninotes no longer accepts the key on this PC. Generate or paste it \
-                        again in \"Integración con Claude\"."
+                "Eninotes no longer accepts this key. In the Eninotes app, open \
+                 \"Integración con Claude\" to get a new one."
                     .to_owned(),
             );
         }

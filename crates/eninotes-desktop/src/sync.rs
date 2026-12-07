@@ -50,6 +50,9 @@ pub enum McpRequest {
     /// Turns the integration on, or replaces the key.
     NewKey,
     Revoke,
+    /// Generates or replaces the key of the claude.ai connector.
+    NewRemoteKey,
+    RevokeRemoteKey,
     Save(McpSettings),
 }
 
@@ -58,6 +61,8 @@ pub enum McpRequest {
 pub struct McpReply {
     /// Only after [`McpRequest::NewKey`].
     pub new_key: Option<String>,
+    /// Only after [`McpRequest::NewRemoteKey`].
+    pub new_remote_key: Option<String>,
     pub status: McpStatus,
     pub activity: Vec<McpActivity>,
 }
@@ -222,14 +227,18 @@ impl LiveSync {
 /// Does what was asked and reads how the integration stands afterwards.
 fn perform(engine: &mut SessionEngine, request: &McpRequest) -> eninotes_sync::Result<McpReply> {
     match request {
-        McpRequest::Load | McpRequest::NewKey => {}
+        McpRequest::Load | McpRequest::NewKey | McpRequest::NewRemoteKey => {}
         McpRequest::Revoke => engine.manage(|api, token| api.revoke_mcp_key(token))?,
+        McpRequest::RevokeRemoteKey => {
+            engine.manage(|api, token| api.revoke_mcp_remote_key(token))?;
+        }
         McpRequest::Save(settings) => {
             engine.manage(|api, token| api.save_mcp_settings(token, settings))?;
         }
     }
     let mut reply = McpReply {
         new_key: None,
+        new_remote_key: None,
         status: engine.manage(|api, token| api.mcp_status(token))?,
         activity: engine.manage(|api, token| api.mcp_activity(token))?,
     };
@@ -237,10 +246,22 @@ fn perform(engine: &mut SessionEngine, request: &McpRequest) -> eninotes_sync::R
     if *request == McpRequest::NewKey {
         let key = engine.manage(|api, token| api.new_mcp_key(token))?.api_key;
         reply.status.enabled = true;
-        reply.status.key_hint = key.get(key.len().saturating_sub(4)..).map(str::to_owned);
+        reply.status.key_hint = hint(&key);
         reply.new_key = Some(key);
     }
+    if *request == McpRequest::NewRemoteKey {
+        let key = engine
+            .manage(|api, token| api.new_mcp_remote_key(token))?
+            .api_key;
+        reply.status.remote_key_hint = hint(&key);
+        reply.new_remote_key = Some(key);
+    }
     Ok(reply)
+}
+
+/// What the server will say of a key it has just made.
+fn hint(key: &str) -> Option<String> {
+    key.get(key.len().saturating_sub(4)..).map(str::to_owned)
 }
 
 fn mcp_error(error: Error) -> McpError {

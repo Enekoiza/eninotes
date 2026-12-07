@@ -19,7 +19,8 @@ pub async fn prepare(options: &Options, vault_token: String) -> Result<Router, B
     bootstrap::ensure_account(&pool, secrets.account.as_ref()).await?;
     keep_token_alive(vault);
     purge_regularly(pool.clone());
-    Ok(crate::app(AppState::new(pool, &secrets.jwt_secret)))
+    let state = AppState::new(pool, &secrets.jwt_secret).with_remote_mcp(options.listen);
+    Ok(crate::app(state))
 }
 
 /// Renews now and then daily, so a periodic token is still valid at the next restart.

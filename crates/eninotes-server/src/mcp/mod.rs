@@ -1,11 +1,13 @@
-//! The MCP integration (SRS 8). A device manages it; the API key it hands out
-//! reaches the notes. Neither credential does the other's job.
+//! The MCP integration (SRS 8). A device manages it; the API keys it hands out,
+//! one for this PC's server and one for claude.ai, reach the notes. Neither kind
+//! of credential does the other's job.
 
 mod access;
 mod activity;
 mod key;
 mod manage;
 mod read;
+pub(crate) mod remote;
 mod settings;
 mod write;
 
@@ -21,6 +23,7 @@ pub(crate) fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(manage::status))
         .routes(routes!(manage::save_settings))
         .routes(routes!(manage::new_key, manage::revoke_key))
+        .routes(routes!(manage::new_remote_key, manage::revoke_remote_key))
         .routes(routes!(key::capabilities))
         .routes(routes!(activity::list))
         .routes(routes!(read::notebooks, write::create_notebook))
