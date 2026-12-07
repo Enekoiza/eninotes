@@ -215,8 +215,9 @@ impl App {
         self.updates.as_ref().map(|u| u.service.state())
     }
 
-    /// Installs the new version, after saving what is open. Nothing is
-    /// installed if that cannot be saved: the app is about to restart.
+    /// Downloads the new version, after saving what is open. Nothing is
+    /// downloaded if that cannot be saved: the app is about to restart.
+    /// `finish_update` saves again right before installing.
     pub(crate) fn install_update(&mut self) {
         if !self.flush() {
             // Not `error`: the failing autosave rewrites that every frame.
@@ -225,6 +226,21 @@ impl App {
         }
         if let Some(updates) = &self.updates {
             updates.service.install();
+        }
+    }
+
+    /// Installs a downloaded version once what is open is saved; the app ends
+    /// there. Until it can be saved, the install waits.
+    fn finish_update(&mut self) {
+        if self.update_state() != Some(UpdateState::ReadyToInstall) {
+            return;
+        }
+        if !self.flush() {
+            self.notice = Some(strings::UPDATE_UNSAVED.to_owned());
+            return;
+        }
+        if let Some(updates) = &self.updates {
+            updates.service.finish_install();
         }
     }
 
@@ -263,6 +279,7 @@ impl App {
         editor::autosave(self, ctx);
         self.back_up();
         self.check_for_updates();
+        self.finish_update();
         capture::poll(self, ctx);
         self.guard_close(ctx);
         if self.sync.as_ref().is_some_and(|sync| sync.take_updates()) {

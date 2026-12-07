@@ -20,7 +20,7 @@ pub fn status_bar(app: &mut App, ui: &mut Ui) {
                     app.install_update();
                 }
             }
-            UpdateState::Installing => {
+            UpdateState::Installing | UpdateState::ReadyToInstall => {
                 ui.label(strings::UPDATE_INSTALLING);
             }
             UpdateState::Failed => {

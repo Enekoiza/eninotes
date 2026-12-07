@@ -3,10 +3,13 @@
 
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use common::{
-    TestStore, sql,
+    TestStore, body_of, sql,
     ui::{UiTest, start_with},
 };
 use egui_kittest::kittest::Queryable;
@@ -20,6 +23,9 @@ struct Shared {
     state: UpdateState,
     checks: usize,
     installs: usize,
+    finishes: usize,
+    body_at_finish: Option<String>,
+    db: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -31,6 +37,9 @@ impl Fake {
             state,
             checks: 0,
             installs: 0,
+            finishes: 0,
+            body_at_finish: None,
+            db: None,
         })))
     }
 
@@ -49,6 +58,19 @@ impl UpdateService for Fake {
     fn install(&self) {
         self.with(|s| {
             s.installs += 1;
+            s.state = UpdateState::Installing;
+        });
+    }
+    fn finish_install(&self) {
+        let db = self.with(|s| {
+            s.finishes += 1;
+            s.db.clone()
+        });
+        let body = db.map(|dir| body_of(&dir, "Abierta"));
+        self.with(|s| {
+            if body.is_some() {
+                s.body_at_finish = body;
+            }
             s.state = UpdateState::Installing;
         });
     }
@@ -95,6 +117,7 @@ fn with_open_note(fake: &Fake) -> UiTest {
     let mut ui = app_with(test, fake, &Now::new());
     ui.get_by_label("Abierta").click();
     ui.run();
+    fake.with(|s| s.db = Some(ui.dir.path().to_owned()));
     ui
 }
 
@@ -163,6 +186,51 @@ fn pressing_install_saves_the_open_note_first() {
     assert_eq!(stored_body(&ui), "sin guardar");
     assert_eq!(fake.with(|s| s.installs), 1);
     ui.get_by_label(strings::UPDATE_INSTALLING);
+}
+
+#[test]
+fn text_typed_during_the_download_is_saved_before_installing() {
+    let fake = Fake::in_state(available());
+    let mut ui = with_open_note(&fake);
+    type_body(&mut ui, "antes");
+    ui.get_by_label(strings::UPDATE_INSTALL).click();
+    ui.run();
+    assert_eq!(fake.with(|s| s.installs), 1);
+    assert_eq!(stored_body(&ui), "antes");
+
+    type_body(&mut ui, " durante");
+    // Only two steps: the autosave has not fired yet.
+    assert!(!stored_body(&ui).contains("durante"));
+
+    fake.with(|s| s.state = UpdateState::ReadyToInstall);
+    ui.step();
+
+    assert_eq!(fake.with(|s| s.finishes), 1);
+    let body = fake.with(|s| s.body_at_finish.clone());
+    assert!(body.unwrap().contains("durante"));
+}
+
+#[test]
+fn the_install_waits_while_the_note_cannot_be_saved() {
+    let fake = Fake::in_state(available());
+    let mut ui = with_open_note(&fake);
+    ui.get_by_label(strings::UPDATE_INSTALL).click();
+    ui.run();
+    sql(ui.dir.path(), FULL_DISK);
+    type_body(&mut ui, "no cabe");
+
+    fake.with(|s| s.state = UpdateState::ReadyToInstall);
+    ui.run_steps(3);
+
+    assert_eq!(fake.with(|s| s.finishes), 0);
+    ui.get_by_label(strings::UPDATE_UNSAVED);
+
+    sql(ui.dir.path(), "DROP TRIGGER full_disk");
+    ui.run_steps(3);
+
+    assert_eq!(fake.with(|s| s.finishes), 1);
+    let body = fake.with(|s| s.body_at_finish.clone());
+    assert!(body.unwrap().contains("no cabe"));
 }
 
 #[test]

@@ -58,6 +58,13 @@ impl Server {
     }
 
     fn with_version(version: &str) -> Self {
+        Self::with_version_at(
+            version,
+            &format!("https://example.invalid/Eninotes_{version}.msi"),
+        )
+    }
+
+    fn with_version_at(version: &str, url: &str) -> Self {
         let target = cargo_packager_updater::target().expect("a supported platform");
         let manifest = format!(
             r#"{{
@@ -66,7 +73,7 @@ impl Server {
                 "pub_date": "2026-12-06T12:00:00Z",
                 "platforms": {{
                     "{target}": {{
-                        "url": "https://example.invalid/Eninotes_{version}.msi",
+                        "url": "{url}",
                         "signature": "firma",
                         "format": "wix"
                     }}
@@ -77,13 +84,49 @@ impl Server {
     }
 }
 
-fn updates_for(url: &str) -> LiveUpdates {
-    let config = cargo_packager_updater::Config {
+fn config_for(url: &str) -> cargo_packager_updater::Config {
+    cargo_packager_updater::Config {
         endpoints: vec![url.parse().unwrap()],
         pubkey: "clave".into(),
         ..Default::default()
-    };
-    LiveUpdates::start(config, "0.1.0".parse().unwrap(), Context::default())
+    }
+}
+
+fn updates_for(url: &str) -> LiveUpdates {
+    LiveUpdates::start(
+        config_for(url),
+        "0.1.0".parse().unwrap(),
+        Context::default(),
+    )
+}
+
+/// Serves a file of `chunks` KiB that arrives slowly, one chunk every
+/// `pause`; returns its address.
+fn slow_file(chunks: usize, pause: Duration) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://{}/Eninotes_0.2.0.msi",
+        listener.local_addr().unwrap()
+    );
+    thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut buffer = [0; 2048];
+        let _ = stream.read(&mut buffer);
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            chunks * 1024
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.flush();
+        for _ in 0..chunks {
+            thread::sleep(pause);
+            let _ = stream.write_all(&[0; 1024]);
+        }
+    });
+    url
 }
 
 /// Starts a check and waits for it to finish.
@@ -166,4 +209,28 @@ fn an_offer_stays_if_a_later_check_fails() {
 
     assert_eq!(check(&updates), offer);
     assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn the_download_is_not_cut_short_by_the_check_timeout() {
+    let file = slow_file(4, Duration::from_millis(150));
+    let server = Server::with_version_at("0.2.0", &file);
+    let update = cargo_packager_updater::UpdaterBuilder::new(
+        "0.1.0".parse().unwrap(),
+        config_for(&server.url),
+    )
+    .timeout(Duration::from_millis(200))
+    .build()
+    .unwrap()
+    .check()
+    .unwrap()
+    .expect("an update");
+
+    let error = eninotes_desktop::update::download(&update).unwrap_err();
+
+    // The fake key and signature are rejected only once the whole file has arrived.
+    assert!(
+        matches!(error, cargo_packager_updater::Error::Base64(_)),
+        "{error}"
+    );
 }
