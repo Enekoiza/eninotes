@@ -6,6 +6,10 @@ writes `latest.json` and publishes all three on a GitHub release. Installed
 copies of the app read `latest.json` from the latest release, and offer the
 new version in the status bar.
 
+The installer holds two programs: the app and `eninotes-mcp.exe`, the MCP
+server that Claude launches. The "Integración con Claude" screen gives the
+configuration that points at the installed copy.
+
 ## One-time setup
 
 The updater only installs files signed with the key below.
@@ -76,3 +80,5 @@ These settings live on GitHub and cannot be kept in the repository.
 - Uninstalling leaves the notes in `%LOCALAPPDATA%\Eninotes` untouched.
 - To try the package locally, without signing: `cargo packager --release`.
 - Debug builds (`cargo run`) never look for updates.
+- Claude keeps `eninotes-mcp.exe` running while it is open: close Claude before
+  installing an update.
