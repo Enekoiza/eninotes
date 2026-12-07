@@ -237,6 +237,19 @@ impl App {
         }
     }
 
+    /// The notice that an install waits for a save goes once nothing is
+    /// unsaved, or once no install can be waiting for one.
+    fn drop_stale_update_notice(&mut self) {
+        let unsaved = self.editor.as_ref().is_some_and(|e| e.unsaved.is_some());
+        let waiting = matches!(
+            self.update_state(),
+            Some(UpdateState::Available { .. } | UpdateState::Failed | UpdateState::ReadyToInstall)
+        );
+        if !unsaved || !waiting {
+            self.clear_update_notice();
+        }
+    }
+
     /// Installs a downloaded version once what is open is saved and no quick
     /// capture holds text; the app ends there. Until then, the install waits.
     fn finish_update(&mut self) {
@@ -293,6 +306,7 @@ impl App {
         self.back_up();
         self.check_for_updates();
         self.finish_update();
+        self.drop_stale_update_notice();
         capture::poll(self, ctx);
         self.guard_close(ctx);
         if self.sync.as_ref().is_some_and(|sync| sync.take_updates()) {
