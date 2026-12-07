@@ -15,7 +15,7 @@ use eninotes_core::{
     position::Position,
 };
 use global_hotkey::GlobalHotKeyManager;
-use jiff::tz::TimeZone;
+use jiff::{civil::Date, tz::TimeZone};
 use uuid::Uuid;
 
 use crate::{
@@ -74,6 +74,15 @@ pub struct App {
     pub(crate) error: Option<String>,
     /// Absent where there is nothing to sync with, as in most tests.
     pub(crate) sync: Option<Box<dyn SyncService>>,
+    /// Absent where no copies are wanted, as in most tests.
+    backups: Option<Backups>,
+}
+
+/// Where the daily copies go, and the last day one was tried for.
+struct Backups {
+    folder: PathBuf,
+    today: Box<dyn Fn() -> Date>,
+    last_tried: Option<Date>,
 }
 
 impl App {
@@ -113,6 +122,7 @@ impl App {
             excerpts: HashMap::new(),
             error: None,
             sync: None,
+            backups: None,
         })
     }
 
@@ -127,6 +137,34 @@ impl App {
                 tell(&strings::startup_failed(&folder.display().to_string()));
                 None
             }
+        }
+    }
+
+    /// Keeps a daily copy of the database in `folder` (NFR-06): one now, and
+    /// another whenever `today` turns a new day while the app is open. A copy
+    /// that cannot be made is reported on the error output and tried again
+    /// the next day; it never stops the app.
+    pub fn with_backups(mut self, folder: PathBuf, today: Box<dyn Fn() -> Date>) -> Self {
+        self.backups = Some(Backups {
+            folder,
+            today,
+            last_tried: None,
+        });
+        self.back_up();
+        self
+    }
+
+    fn back_up(&mut self) {
+        let Some(backups) = self.backups.as_mut() else {
+            return;
+        };
+        let today = (backups.today)();
+        if backups.last_tried == Some(today) {
+            return;
+        }
+        backups.last_tried = Some(today);
+        if let Err(e) = self.store.backup_daily(&backups.folder, today) {
+            eprintln!("cannot back up the database: {e}");
         }
     }
 
@@ -163,6 +201,7 @@ impl App {
     /// due saves, the capture hotkey and the close guard.
     pub fn tick(&mut self, ctx: &Context) {
         editor::autosave(self, ctx);
+        self.back_up();
         capture::poll(self, ctx);
         self.guard_close(ctx);
         if self.sync.as_ref().is_some_and(|sync| sync.take_updates()) {

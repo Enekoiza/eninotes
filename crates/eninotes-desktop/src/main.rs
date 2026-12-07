@@ -4,16 +4,22 @@ use std::path::PathBuf;
 
 use eframe::egui::ViewportBuilder;
 use eninotes_desktop::{app::App, strings, sync::LiveSync};
+use jiff::ZonedDateTime;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default().with_inner_size([1400.0, 800.0]),
         ..Default::default()
     };
-    let database = data_dir().join("eninotes.db");
-    let Some(mut app) = App::open_at(&database, show_error) else {
+    let data = data_dir();
+    let database = data.join("eninotes.db");
+    let Some(app) = App::open_at(&database, show_error) else {
         std::process::exit(1);
     };
+    let mut app = app.with_backups(
+        data.join("backups"),
+        Box::new(|| ZonedDateTime::now().date()),
+    );
     eframe::run_native(
         strings::WINDOW_TITLE,
         options,
