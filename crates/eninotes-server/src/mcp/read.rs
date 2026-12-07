@@ -21,6 +21,8 @@ const MAX_QUERY_CHARS: usize = 200;
 const MAX_WORDS: usize = 10;
 const SNIPPET_CHARS: usize = 200;
 const SNIPPET_LEAD: usize = 60;
+/// How many characters of each note's body are examined to place a snippet.
+const SNIPPET_SCAN_CHARS: usize = 65_536;
 
 /// The notebooks the key can read, in the sidebar's order.
 #[utoipa::path(
@@ -82,11 +84,11 @@ fn pattern(word: &str) -> String {
     format!("%{escaped}%")
 }
 
-/// Appends `c` to `out` without its case and accents.
+/// Emits `c` without its case and accents.
 ///
 /// The table approximates `utf8mb4_0900_ai_ci` for the Latin alphabet; it only places the
 /// snippet, which notes match is still decided by `LIKE`.
-fn fold(c: char, out: &mut Vec<char>) {
+fn fold(c: char, mut emit: impl FnMut(char)) {
     for l in c.to_lowercase() {
         let plain = match l {
             '\u{0300}'..='\u{036F}' => continue,
@@ -110,47 +112,54 @@ fn fold(c: char, out: &mut Vec<char>) {
             'ý' | 'ÿ' | 'ŷ' => 'y',
             'ź' | 'ż' | 'ž' => 'z',
             'ß' => {
-                out.extend(['s', 's']);
+                emit('s');
+                emit('s');
                 continue;
             }
             'æ' => {
-                out.extend(['a', 'e']);
+                emit('a');
+                emit('e');
                 continue;
             }
             'œ' => {
-                out.extend(['o', 'e']);
+                emit('o');
+                emit('e');
                 continue;
             }
             'þ' => {
-                out.extend(['t', 'h']);
+                emit('t');
+                emit('h');
                 continue;
             }
             other => other,
         };
-        out.push(plain);
+        emit(plain);
     }
 }
 
 /// The part of `body` that starts shortly before the first appearance of `word`.
 fn snippet(body: &str, word: &str) -> String {
-    let mut needle = Vec::new();
+    let mut needle = String::new();
     for c in word.chars() {
-        fold(c, &mut needle);
+        fold(c, |f| needle.push(f));
     }
-    let mut folded = Vec::new();
-    // The character of `body` that each folded character comes from.
-    let mut origin = Vec::new();
-    for (index, c) in body.chars().enumerate() {
-        fold(c, &mut folded);
-        origin.resize(folded.len(), index);
+    let mut folded = String::new();
+    for c in body.chars().take(SNIPPET_SCAN_CHARS) {
+        fold(c, |f| folded.push(f));
     }
-    let start = if needle.is_empty() {
-        0
-    } else {
-        folded
-            .windows(needle.len())
-            .position(|window| window == needle.as_slice())
-            .map_or(0, |found| origin[found].saturating_sub(SNIPPET_LEAD))
+    let start = match folded.find(needle.as_str()) {
+        Some(at) if !needle.is_empty() => {
+            // The character of `body` whose folding covers byte `at` of `folded`.
+            let mut end = 0;
+            body.chars()
+                .take(SNIPPET_SCAN_CHARS)
+                .position(|c| {
+                    fold(c, |f| end += f.len_utf8());
+                    end > at
+                })
+                .map_or(0, |index| index.saturating_sub(SNIPPET_LEAD))
+        }
+        _ => 0,
     };
     body.chars().skip(start).take(SNIPPET_CHARS).collect()
 }
@@ -187,14 +196,16 @@ pub(super) async fn notes(
     let words: Vec<&str> = search.q.split_whitespace().take(MAX_WORDS).collect();
 
     // `LOCATE` ignores accents of a different byte length before MySQL 9.0 (Bug #113933), so
-    // the snippet is placed in Rust; `LIKE` is fine.
-    let text = if words.is_empty() {
-        "SUBSTRING(n.body, 1, 200)"
+    // the snippet is placed in Rust; `LIKE` is fine. Only the first `SNIPPET_SCAN_CHARS`
+    // characters are examined: a word further on leaves the snippet at the start of the note,
+    // while `LIKE` still searches the whole body.
+    let length = if words.is_empty() {
+        SNIPPET_CHARS
     } else {
-        "n.body"
+        SNIPPET_SCAN_CHARS
     };
     let mut sql = format!(
-        "SELECT n.id, n.notebook_id, n.title, {text}, n.updated_at
+        "SELECT n.id, n.notebook_id, n.title, SUBSTRING(n.body, 1, {length}), n.updated_at
          FROM notes n
          LEFT JOIN mcp_restrictions r
              ON r.user_id = n.user_id AND r.notebook_id = n.notebook_id
@@ -342,5 +353,36 @@ mod tests {
         assert_eq!(snippet(short, "camion"), short);
         let start = position(&long, "camion") - SNIPPET_LEAD;
         assert_eq!(snippet(&long, "camion"), from(&long, start));
+    }
+
+    #[test]
+    fn ignores_the_word_beyond_the_scanned_prefix() {
+        let body = "a ".repeat(SNIPPET_SCAN_CHARS / 2 + 10) + "camion " + &"b ".repeat(200);
+
+        assert_eq!(snippet(&body, "camion"), from(&body, 0));
+    }
+
+    #[test]
+    fn finds_the_word_that_ends_at_the_scanned_prefix() {
+        let body = "a".repeat(SNIPPET_SCAN_CHARS - 6) + "camion" + &"b".repeat(300);
+
+        let start = SNIPPET_SCAN_CHARS - 6 - SNIPPET_LEAD;
+        assert_eq!(snippet(&body, "camion"), from(&body, start));
+    }
+
+    #[test]
+    fn maps_the_match_back_after_multibyte_folded_text() {
+        let body = "日本 ".repeat(100) + "el camión azul " + &"b ".repeat(200);
+
+        let start = position(&body, "camión") - SNIPPET_LEAD;
+        assert_eq!(snippet(&body, "camion"), from(&body, start));
+    }
+
+    #[test]
+    fn places_the_snippet_on_a_match_inside_an_expansion() {
+        let body = "a ".repeat(100) + "straße " + &"b ".repeat(200);
+
+        let start = position(&body, "ß") - SNIPPET_LEAD;
+        assert_eq!(snippet(&body, "sse"), from(&body, start));
     }
 }
