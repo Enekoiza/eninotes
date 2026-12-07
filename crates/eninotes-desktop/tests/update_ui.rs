@@ -5,13 +5,14 @@ mod common;
 
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
 };
 
 use common::{
     TestStore, body_of, sql,
     ui::{UiTest, start_with},
 };
+use eframe::egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 use eninotes_desktop::{
     strings,
@@ -231,6 +232,37 @@ fn the_install_waits_while_the_note_cannot_be_saved() {
     assert_eq!(fake.with(|s| s.finishes), 1);
     let body = fake.with(|s| s.body_at_finish.clone());
     assert!(body.unwrap().contains("no cabe"));
+}
+
+#[test]
+fn the_install_waits_while_a_capture_has_text() {
+    let fake = Fake::in_state(UpdateState::Installing);
+    let mut ui = app_with(TestStore::new(), &fake, &Now::new());
+    ui.run();
+    // What the global hotkey does.
+    ui.state().capture_signal().store(true, Ordering::SeqCst);
+    ui.step();
+    ui.run();
+    ui.get_by_label(strings::CAPTURE_BODY_FIELD).focus();
+    ui.step();
+    ui.get_by_label(strings::CAPTURE_BODY_FIELD)
+        .type_text("idea");
+    ui.step();
+
+    fake.with(|s| s.state = UpdateState::ReadyToInstall);
+    ui.run_steps(3);
+
+    assert_eq!(fake.with(|s| s.finishes), 0);
+    ui.get_by_label(strings::CAPTURE_BODY_FIELD);
+
+    ui.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    ui.run();
+
+    assert_eq!(fake.with(|s| s.finishes), 1);
+    let app = ui.state();
+    let inbox = app.store().notebooks().unwrap()[0].id;
+    let notes = app.store().notes(inbox).unwrap();
+    assert!(notes.iter().any(|n| n.body == "idea"));
 }
 
 #[test]

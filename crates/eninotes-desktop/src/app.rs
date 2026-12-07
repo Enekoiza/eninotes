@@ -229,10 +229,14 @@ impl App {
         }
     }
 
-    /// Installs a downloaded version once what is open is saved; the app ends
-    /// there. Until it can be saved, the install waits.
+    /// Installs a downloaded version once what is open is saved and no quick
+    /// capture holds text; the app ends there. Until then, the install waits.
     fn finish_update(&mut self) {
         if self.update_state() != Some(UpdateState::ReadyToInstall) {
+            return;
+        }
+        // Closing now would lose what the capture holds; it ends with Save or Cancel.
+        if self.capture.as_ref().is_some_and(Capture::has_text) {
             return;
         }
         if !self.flush() {
