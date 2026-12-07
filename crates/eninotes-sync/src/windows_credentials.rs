@@ -2,7 +2,7 @@
 
 use keyring::{Entry, Error as KeyringError};
 
-use crate::{CredentialStore, Error, Result};
+use crate::{CredentialStore, Error, McpConnection, McpKeyStore, Result};
 
 /// The name the token is kept under: one token per Windows account.
 const ACCOUNT: &str = "refresh-token";
@@ -46,5 +46,29 @@ impl CredentialStore for WindowsCredentials {
             Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
             Err(error) => Err(failed(error)),
         }
+    }
+}
+
+/// The MCP key and the server it opens, in the same Credential Manager.
+pub struct WindowsMcpKeys(WindowsCredentials);
+
+impl WindowsMcpKeys {
+    /// `service` names the entry, such as `eninotes-mcp`.
+    pub fn new(service: &str) -> Self {
+        Self(WindowsCredentials::new(service))
+    }
+}
+
+impl McpKeyStore for WindowsMcpKeys {
+    fn load(&self) -> Result<Option<McpConnection>> {
+        Ok(self.0.load()?.as_deref().and_then(McpConnection::decode))
+    }
+
+    fn save(&self, connection: &McpConnection) -> Result<()> {
+        self.0.save(&connection.encode())
+    }
+
+    fn clear(&self) -> Result<()> {
+        self.0.clear()
     }
 }

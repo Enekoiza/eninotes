@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use eninotes_proto::{
-    LoginRequest, PullResponse, PushRequest, PushResponse, RefreshRequest, TokenResponse,
+    LoginRequest, McpActivity, McpKeyResponse, McpSettings, McpStatus, PullResponse, PushRequest,
+    PushResponse, RefreshRequest, TokenResponse,
 };
 use reqwest::{StatusCode, blocking::Client};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -39,6 +40,15 @@ pub fn server_url(input: &str) -> Option<String> {
     allowed.then(|| url.as_str().trim_end_matches('/').to_owned())
 }
 
+/// What a signed-in device does with the MCP integration (SRS 8.3).
+pub trait ManagementApi {
+    fn mcp_status(&self, access_token: &str) -> Result<McpStatus>;
+    fn save_mcp_settings(&self, access_token: &str, settings: &McpSettings) -> Result<McpSettings>;
+    fn new_mcp_key(&self, access_token: &str) -> Result<McpKeyResponse>;
+    fn revoke_mcp_key(&self, access_token: &str) -> Result<()>;
+    fn mcp_activity(&self, access_token: &str) -> Result<Vec<McpActivity>>;
+}
+
 pub struct HttpApi {
     base: String,
     client: Client,
@@ -68,15 +78,20 @@ struct Problem {
     detail: Option<String>,
 }
 
-fn read<T: DeserializeOwned>(
-    response: std::result::Result<reqwest::blocking::Response, reqwest::Error>,
-) -> Result<T> {
+type Answer = std::result::Result<reqwest::blocking::Response, reqwest::Error>;
+
+fn read<T: DeserializeOwned>(response: Answer) -> Result<T> {
+    accepted(response)?
+        .json()
+        .map_err(|error| Error::Offline(error.to_string()))
+}
+
+/// The response, if the server did what was asked.
+fn accepted(response: Answer) -> Result<reqwest::blocking::Response> {
     let response = response.map_err(|error| Error::Offline(error.to_string()))?;
     let status = response.status();
     if status.is_success() {
-        return response
-            .json()
-            .map_err(|error| Error::Offline(error.to_string()));
+        return Ok(response);
     }
     match status {
         StatusCode::UNAUTHORIZED => Err(Error::Unauthorized),
@@ -141,6 +156,56 @@ impl Api for HttpApi {
         read(
             self.client
                 .get(self.url(&format!("/v1/sync/pull?{query}")))
+                .bearer_auth(access_token)
+                .send(),
+        )
+    }
+}
+
+impl ManagementApi for HttpApi {
+    fn mcp_status(&self, access_token: &str) -> Result<McpStatus> {
+        read(
+            self.client
+                .get(self.url("/v1/mcp"))
+                .bearer_auth(access_token)
+                .send(),
+        )
+    }
+
+    fn save_mcp_settings(&self, access_token: &str, settings: &McpSettings) -> Result<McpSettings> {
+        read(
+            self.client
+                .put(self.url("/v1/mcp/settings"))
+                .bearer_auth(access_token)
+                .json(settings)
+                .send(),
+        )
+    }
+
+    fn new_mcp_key(&self, access_token: &str) -> Result<McpKeyResponse> {
+        read(
+            self.client
+                .post(self.url("/v1/mcp/key"))
+                .bearer_auth(access_token)
+                .send(),
+        )
+    }
+
+    fn revoke_mcp_key(&self, access_token: &str) -> Result<()> {
+        // The answer has no body.
+        accepted(
+            self.client
+                .delete(self.url("/v1/mcp/key"))
+                .bearer_auth(access_token)
+                .send(),
+        )?;
+        Ok(())
+    }
+
+    fn mcp_activity(&self, access_token: &str) -> Result<Vec<McpActivity>> {
+        read(
+            self.client
+                .get(self.url("/v1/mcp/activity"))
                 .bearer_auth(access_token)
                 .send(),
         )

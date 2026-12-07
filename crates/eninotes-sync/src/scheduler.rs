@@ -40,15 +40,20 @@ impl Default for Timing {
     }
 }
 
-enum Command {
+type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
+
+enum Command<S> {
     LocalChange,
     SyncNow,
     Resume,
+    /// Something else that needs what the rounds use.
+    Run(Job<S>),
     Stop,
 }
 
-pub struct Scheduler {
-    commands: Sender<Command>,
+/// `S` is what the rounds work with, such as the engine; jobs share it.
+pub struct Scheduler<S = ()> {
+    commands: Sender<Command<S>>,
     status: Arc<Mutex<Status>>,
 }
 
@@ -59,6 +64,18 @@ impl Scheduler {
     pub fn spawn(
         timing: Timing,
         mut round: impl FnMut() -> Result<Summary> + Send + 'static,
+        on_round: impl Fn(&Status, Option<Summary>) + Send + 'static,
+    ) -> Self {
+        Self::spawn_with_state(timing, (), move |()| round(), on_round)
+    }
+}
+
+impl<S: Send + 'static> Scheduler<S> {
+    /// As [`Scheduler::spawn`], with rounds that work on `state`.
+    pub fn spawn_with_state(
+        timing: Timing,
+        mut state: S,
+        mut round: impl FnMut(&mut S) -> Result<Summary> + Send + 'static,
         on_round: impl Fn(&Status, Option<Summary>) + Send + 'static,
     ) -> Self {
         let (commands, inbox) = mpsc::channel();
@@ -89,13 +106,15 @@ impl Scheduler {
                             paused = false;
                             now_round = true;
                         }
+                        // Also while paused: the job finds out for itself.
+                        Ok(Command::Run(job)) => job(&mut state),
                         Err(RecvTimeoutError::Timeout) => {}
                     }
                     let now = Instant::now();
                     let is_due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
                     if !paused && (now_round || is_due(next_round) || is_due(quiet_until)) {
                         *shared.lock().expect("not poisoned") = Status::Syncing;
-                        let result = round();
+                        let result = round(&mut state);
                         let (new_status, done) = outcome(result);
                         if new_status == Status::SignedOut {
                             paused = true;
@@ -125,6 +144,12 @@ impl Scheduler {
         self.commands.send(Command::SyncNow).ok();
     }
 
+    /// Runs `job` on the sync thread, between rounds, so that what the rounds
+    /// use is never used by two at once.
+    pub fn run(&self, job: impl FnOnce(&mut S) + Send + 'static) {
+        self.commands.send(Command::Run(Box::new(job))).ok();
+    }
+
     /// After signing in again, syncing starts over.
     pub fn resume(&self) {
         self.commands.send(Command::Resume).ok();
@@ -141,7 +166,7 @@ fn outcome(result: Result<Summary>) -> (Status, Option<Summary>) {
     }
 }
 
-impl Drop for Scheduler {
+impl<S> Drop for Scheduler<S> {
     /// The thread stops once the round it may be in has finished; waiting for
     /// it here could freeze the window for as long as a request takes.
     fn drop(&mut self) {

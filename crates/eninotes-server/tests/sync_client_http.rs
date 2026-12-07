@@ -4,7 +4,8 @@ mod common;
 
 use common::{EMAIL, PASSWORD, TestApp};
 use eninotes_proto::{LoginRequest, PushRequest};
-use eninotes_sync::{Api, Error, HttpApi};
+use eninotes_store::Store;
+use eninotes_sync::{Api, Engine, Error, HttpApi, ManagementApi, MemoryCredentials};
 use tokio::runtime::Runtime;
 
 fn start() -> (Runtime, TestApp, HttpApi) {
@@ -101,4 +102,42 @@ fn an_empty_push_is_accepted() {
         .push(&tokens.access_token, &PushRequest { changes: vec![] })
         .unwrap();
     assert!(response.results.is_empty());
+}
+
+#[test]
+fn manages_the_integration_with_the_device_session() {
+    let (_runtime, _app, api) = start();
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::open(&folder.path().join("eninotes.db")).unwrap();
+    let mut engine = Engine::new(api, MemoryCredentials::default());
+    engine.login(&store, &credentials("portátil")).unwrap();
+
+    let status = engine.manage(|api, token| api.mcp_status(token)).unwrap();
+    assert!(!status.enabled);
+    let key = engine
+        .manage(|api, token| api.new_mcp_key(token))
+        .unwrap()
+        .api_key;
+    let mut settings = status.settings;
+    settings.writes_per_minute = 5;
+    engine
+        .manage(|api, token| api.save_mcp_settings(token, &settings))
+        .unwrap();
+
+    let status = engine.manage(|api, token| api.mcp_status(token)).unwrap();
+    assert!(status.enabled && key.ends_with(status.key_hint.as_deref().unwrap()));
+    assert_eq!(status.settings.writes_per_minute, 5);
+    let activity = engine.manage(|api, token| api.mcp_activity(token)).unwrap();
+    assert!(activity.is_empty());
+    engine
+        .manage(|api, token| api.revoke_mcp_key(token))
+        .unwrap();
+    let status = engine.manage(|api, token| api.mcp_status(token)).unwrap();
+    assert!(!status.enabled);
+
+    engine.sign_out().unwrap();
+    assert!(matches!(
+        engine.manage(|api, token| api.mcp_status(token)),
+        Err(Error::NotSignedIn)
+    ));
 }

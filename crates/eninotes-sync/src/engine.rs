@@ -95,6 +95,11 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
         self.credentials.clear()
     }
 
+    /// Runs a call that is not part of a sync with this device's session.
+    pub fn manage<T>(&mut self, call: impl Fn(&A, &str) -> Result<T>) -> Result<T> {
+        self.with_token(call)
+    }
+
     /// Sends what is queued and fetches what is new. A device that has never
     /// pulled fetches first, so that it takes the server's Inbox before it
     /// could send its own. A refused change stays queued; the others and the
