@@ -1,7 +1,6 @@
 //! The MCP tools against a stand-in for the Eninotes server (SRS 8.2).
 
-use eninotes_mcp::Server;
-use eninotes_sync::McpConnection;
+use eninotes_mcp::{Connection, Server};
 use rmcp::{
     RoleClient, ServiceExt,
     model::{CallToolRequestParams, CallToolResult},
@@ -16,7 +15,7 @@ use wiremock::{
 const KEY: &str = "enk_test";
 
 /// A client talking to the server in memory, as Claude does over stdio.
-async fn client(connection: Option<McpConnection>) -> RunningService<RoleClient, ()> {
+async fn client(connection: Option<Connection>) -> RunningService<RoleClient, ()> {
     let (server_end, client_end) = tokio::io::duplex(1 << 16);
     tokio::spawn(async move {
         let server = Server::new(move || Ok(connection.clone()));
@@ -26,7 +25,7 @@ async fn client(connection: Option<McpConnection>) -> RunningService<RoleClient,
 }
 
 async fn connected(server: &MockServer) -> RunningService<RoleClient, ()> {
-    client(Some(McpConnection {
+    client(Some(Connection {
         server_url: server.uri(),
         api_key: KEY.into(),
     }))

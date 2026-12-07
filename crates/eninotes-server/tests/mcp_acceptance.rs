@@ -4,8 +4,7 @@
 mod common;
 
 use common::{Seeded, TestApp};
-use eninotes_mcp::Server;
-use eninotes_sync::McpConnection;
+use eninotes_mcp::{Connection, Server};
 use rmcp::{ServiceExt, model::CallToolRequestParams};
 use serde_json::{Value, json};
 
@@ -17,7 +16,7 @@ async fn a_note_created_by_the_mcp_server_reaches_two_devices() {
     } = app.seed().await;
     let laptop = app.login("Portátil").await.access_token;
     app.restrict(&token, &work, true, false).await;
-    let connection = McpConnection {
+    let connection = Connection {
         server_url: app.url(""),
         api_key: key,
     };

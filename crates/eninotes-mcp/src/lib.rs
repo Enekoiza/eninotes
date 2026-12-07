@@ -6,7 +6,6 @@ mod api;
 use std::sync::Arc;
 
 use eninotes_proto::{McpCapabilities, McpNewNote, McpNewNotebook, McpNoteEdit, McpTool};
-use eninotes_sync::McpConnection;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     handler::server::wrapper::Parameters,
@@ -22,7 +21,14 @@ use serde::Deserialize;
 
 use api::{Api, Method};
 
-type Connect = Arc<dyn Fn() -> Result<Option<McpConnection>, String> + Send + Sync>;
+/// The server the tools call, and the key they call it with.
+#[derive(Clone)]
+pub struct Connection {
+    pub server_url: String,
+    pub api_key: String,
+}
+
+type Connect = Arc<dyn Fn() -> Result<Option<Connection>, String> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Server {
@@ -94,7 +100,7 @@ impl Server {
     /// `connect` is asked on every request, so a key generated while Claude is
     /// running works at once.
     pub fn new(
-        connect: impl Fn() -> Result<Option<McpConnection>, String> + Send + Sync + 'static,
+        connect: impl Fn() -> Result<Option<Connection>, String> + Send + Sync + 'static,
     ) -> Self {
         Self {
             connect: Arc::new(connect),
@@ -102,7 +108,19 @@ impl Server {
         }
     }
 
-    fn connection(&self) -> Result<McpConnection, String> {
+    /// Like [`Server::new`], with an HTTP client of the caller's: for a host
+    /// that makes a server per request.
+    pub fn with_client(
+        connect: impl Fn() -> Result<Option<Connection>, String> + Send + Sync + 'static,
+        client: reqwest::Client,
+    ) -> Self {
+        Self {
+            connect: Arc::new(connect),
+            api: Api::with_client(client),
+        }
+    }
+
+    fn connection(&self) -> Result<Connection, String> {
         (self.connect)()?.ok_or_else(|| {
             "There is no key on this PC. In Eninotes, open \"Integración con Claude\" and \
              generate or paste one."

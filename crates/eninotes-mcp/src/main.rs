@@ -3,21 +3,24 @@
 
 use std::process::ExitCode;
 
-use eninotes_mcp::Server;
-use eninotes_sync::McpConnection;
+use eninotes_mcp::{Connection, Server};
 use rmcp::{ServiceExt, transport::stdio};
 
 #[cfg(windows)]
-fn connection() -> Result<Option<McpConnection>, String> {
+fn connection() -> Result<Option<Connection>, String> {
     use eninotes_sync::{MCP_KEY_SERVICE, McpKeyStore, WindowsMcpKeys};
 
-    WindowsMcpKeys::new(MCP_KEY_SERVICE)
+    let stored = WindowsMcpKeys::new(MCP_KEY_SERVICE)
         .load()
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    Ok(stored.map(|stored| Connection {
+        server_url: stored.server_url,
+        api_key: stored.api_key,
+    }))
 }
 
 #[cfg(not(windows))]
-fn connection() -> Result<Option<McpConnection>, String> {
+fn connection() -> Result<Option<Connection>, String> {
     Err("The key is kept in the Windows Credential Manager".to_owned())
 }
 
