@@ -1,8 +1,8 @@
 //! The notebooks: choose, create, edit, reorder and drop notes onto them.
 
 use eframe::egui::{
-    Align2, Color32, DragAndDrop, FontId, Id, Panel, Rect, Response, Role, ScrollArea, Sense,
-    Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2,
+    Align2, Color32, DragAndDrop, FontId, Id, Key, Modifiers, Panel, Rect, Response, Role,
+    ScrollArea, Sense, Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 use eninotes_core::notebook::Notebook;
 use uuid::Uuid;
@@ -102,8 +102,24 @@ fn list(app: &mut App, ui: &mut Ui) {
         {
             action = Some(Action::MoveNote(*note, notebook.id));
         }
-        response.context_menu(|ui| {
-            if ui.button(strings::RENAME).clicked() {
+        if response.has_focus() {
+            let index = rows.len() - 1;
+            ui.input_mut(|i| {
+                if i.consume_key(Modifiers::ALT, Key::ArrowUp) {
+                    let gap = index.saturating_sub(1);
+                    action = Some(Action::MoveNotebook(notebook.id, gap));
+                } else if i.consume_key(Modifiers::ALT, Key::ArrowDown) {
+                    // Gaps are counted with the notebook still in place.
+                    action = Some(Action::MoveNotebook(notebook.id, index + 2));
+                }
+            });
+        }
+        super::context_menu(&response, |ui, focus| {
+            let rename = ui.button(strings::RENAME);
+            if focus {
+                rename.request_focus();
+            }
+            if rename.clicked() {
                 action = Some(Action::Open(Dialog::rename(notebook)));
             }
             ui.menu_button(strings::COLOUR, |ui| {
@@ -180,6 +196,11 @@ fn row(ui: &mut Ui, notebook: &Notebook, count: usize, selected: bool) -> Respon
         ui.painter()
             .rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
     }
+    if response.has_focus() {
+        let stroke = Stroke::new(2.0, visuals.selection.stroke.color);
+        ui.painter()
+            .rect_stroke(rect, 4.0, stroke, eframe::egui::StrokeKind::Inside);
+    }
     let dot = pos2(rect.left() + 10.0, rect.center().y);
     match notebook
         .color
@@ -197,7 +218,7 @@ fn row(ui: &mut Ui, notebook: &Notebook, count: usize, selected: bool) -> Respon
     let number = ui.painter().text(
         pos2(rect.right() - 8.0, rect.center().y),
         Align2::RIGHT_CENTER,
-        count,
+        strings::number(count),
         FontId::proportional(12.0),
         visuals.weak_text_color(),
     );

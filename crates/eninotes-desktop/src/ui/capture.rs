@@ -3,15 +3,25 @@
 use std::{sync::atomic::Ordering, time::Duration};
 
 use eframe::egui::{Button, Context, Id, Key, Modal, Modifiers, TextEdit, Ui, ViewportCommand};
-use eninotes_core::note::MAX_TITLE_CHARS;
+use eninotes_core::note::{BodySize, MAX_TITLE_CHARS, body_size};
 
 use super::editor::Limited;
-use crate::{app::App, strings};
+use crate::{
+    app::App,
+    store::{Result, Store},
+    strings,
+};
 
 /// The highlight blinks for this long and then stays...
 const BLINK_SECONDS: f64 = 2.0;
 /// ...on and off this long each.
 const PHASE_SECONDS: f64 = 0.3;
+
+/// The settings that keep what is being typed, in case the app dies.
+const DRAFT_TITLE: &str = "capture_title";
+const DRAFT_BODY: &str = "capture_body";
+/// A crash loses at most this much typing (NFR-05).
+const DRAFT_SECONDS: f64 = 1.0;
 
 /// Whether the highlight shows, this long after closing was tried.
 fn lit(elapsed: f64) -> bool {
@@ -29,9 +39,41 @@ pub struct Capture {
     highlight: bool,
     /// When it was first drawn, which a minimised window delays.
     highlight_since: Option<f64>,
+    /// Typed since the draft was last written.
+    unsaved: bool,
+    written_at: Option<f64>,
 }
 
 impl Capture {
+    /// The capture that was open when the app last stopped, if it had text.
+    pub(crate) fn restored(store: &Store) -> Result<Option<Self>> {
+        let title = store.setting(DRAFT_TITLE)?.unwrap_or_default();
+        let body = store.setting(DRAFT_BODY)?.unwrap_or_default();
+        let capture = Self {
+            title,
+            body,
+            focus: true,
+            ..Self::default()
+        };
+        Ok(capture.has_text().then_some(capture))
+    }
+
+    /// Writes the draft, at most once every [`DRAFT_SECONDS`].
+    fn keep_draft(&mut self, app: &mut App, ctx: &Context) {
+        if !self.unsaved {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let wait = self.written_at.map_or(0.0, |at| DRAFT_SECONDS - (now - at));
+        if wait > 0.0 {
+            ctx.request_repaint_after(Duration::from_secs_f64(wait));
+            return;
+        }
+        app.keep_draft(&self.title, &self.body);
+        self.unsaved = false;
+        self.written_at = Some(now);
+    }
+
     /// Whether closing now would lose something typed.
     pub(crate) fn has_text(&self) -> bool {
         !self.title.is_empty() || !self.body.is_empty()
@@ -56,6 +98,12 @@ impl Capture {
         }
         lit(elapsed)
     }
+}
+
+/// Writes the draft that [`Capture::restored`] reads.
+pub(crate) fn keep(store: &Store, title: &str, body: &str) -> Result<()> {
+    store.set_setting(DRAFT_TITLE, title)?;
+    store.set_setting(DRAFT_BODY, body)
 }
 
 /// Opens the capture if it has been asked for. Runs even while minimised.
@@ -104,6 +152,7 @@ pub fn show(app: &mut App, ctx: &Context) {
     };
     match answer {
         Answer::Waiting => {
+            capture.keep_draft(app, ctx);
             app.capture = Some(capture);
             return;
         }
@@ -116,6 +165,7 @@ pub fn show(app: &mut App, ctx: &Context) {
         }
         Answer::Discard => {}
     }
+    app.keep_draft("", "");
     if capture.was_minimised {
         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
     }
@@ -142,11 +192,14 @@ fn form(capture: &mut Capture, ui: &mut Ui) -> Answer {
     );
     ui.ctx()
         .accesskit_node_builder(body.id, |n| n.set_label(strings::CAPTURE_BODY_FIELD));
+    capture.unsaved |= title.changed() || body.changed();
     if std::mem::take(&mut capture.focus) {
         body.request_focus();
     }
     if refused {
         ui.colored_label(ui.visuals().error_fg_color, strings::BODY_FULL);
+    } else if body_size(&capture.body) != BodySize::Fits {
+        ui.colored_label(ui.visuals().warn_fg_color, strings::BODY_NEAR_LIMIT);
     }
     ui.weak(strings::CAPTURE_HINT);
     let highlight = capture.highlighted(ui.ctx());

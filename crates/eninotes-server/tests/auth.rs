@@ -201,3 +201,28 @@ async fn attempts_turned_away_by_address_do_not_use_the_shared_limit() {
         .unwrap();
     assert_eq!(elsewhere.status().as_u16(), 200);
 }
+
+/// Five a minute, not five and then one every few seconds (SRS 7.1).
+#[tokio::test]
+async fn the_sixth_attempt_still_waits_after_thirteen_seconds() {
+    let app = TestApp::start().await;
+    let wrong = credentials(EMAIL, "wrong", "PC");
+    for _ in 0..5 {
+        app.post("/v1/auth/login", &wrong).await;
+    }
+
+    tokio::time::sleep(std::time::Duration::from_secs(13)).await;
+
+    assert_problem(app.post("/v1/auth/login", &wrong).await, 429).await;
+}
+
+#[tokio::test]
+async fn unknown_routes_and_methods_are_problems_too() {
+    let app = TestApp::start().await;
+
+    let unknown = app.client.get(app.url("/v1/nothing")).send().await.unwrap();
+    assert_problem(unknown, 404).await;
+
+    let wrong = app.client.delete(app.url("/health")).send().await.unwrap();
+    assert_problem(wrong, 405).await;
+}

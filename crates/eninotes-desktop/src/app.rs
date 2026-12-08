@@ -22,7 +22,7 @@ use crate::{
     hotkey, mcp,
     store::{Error, Result, SearchHit, Store, Trash},
     strings,
-    sync::{SignIn, SignInError, SyncService},
+    sync::{DeviceRequest, SignIn, SignInError, SyncService},
     transfer,
     ui::{
         capture::{self, Capture},
@@ -112,6 +112,7 @@ impl App {
         let board = Board::new(store.notes(inbox)?);
         let counts = store.note_counts()?;
         let theme = settings::theme_from(store.setting(THEME_KEY)?.as_deref());
+        let capture = Capture::restored(&store)?;
         Ok(Self {
             store,
             notebooks,
@@ -125,7 +126,7 @@ impl App {
             theme,
             folder_picker: Box::new(|| rfd::FileDialog::new().pick_folder()),
             notice: None,
-            capture: None,
+            capture,
             capture_requested: Arc::default(),
             hotkey: None,
             notebook: inbox,
@@ -146,12 +147,12 @@ impl App {
     }
 
     /// The app on the database at `path`. If it cannot be opened, `tell`
-    /// explains it to the user; the detail goes to the error output.
+    /// explains it to the user; the detail goes to the log.
     pub fn open_at(path: &Path, tell: impl FnOnce(&str)) -> Option<Self> {
         match Store::open(path).and_then(Self::new) {
             Ok(app) => Some(app),
             Err(e) => {
-                eprintln!("cannot open {}: {e}", path.display());
+                tracing::error!("cannot open {}: {e}", path.display());
                 let folder = path.parent().unwrap_or(path);
                 tell(&strings::startup_failed(&folder.display().to_string()));
                 None
@@ -183,7 +184,7 @@ impl App {
         }
         backups.last_tried = Some(today);
         if let Err(e) = self.store.backup_daily(&backups.folder, today) {
-            eprintln!("cannot back up the database: {e}");
+            tracing::error!("cannot back up the database: {e}");
         }
     }
 
@@ -401,10 +402,16 @@ impl App {
             Ok(manager) => self.hotkey = Some(manager),
             Err(e) => {
                 // The detail is for whoever reads the error output.
-                eprintln!("hotkey registration failed: {e}");
+                tracing::error!("hotkey registration failed: {e}");
                 self.hotkey_failed();
             }
         }
+    }
+
+    /// Keeps what the quick capture holds; empty text forgets it.
+    pub(crate) fn keep_draft(&mut self, title: &str, body: &str) {
+        let kept = capture::keep(&self.store, title, body);
+        self.report(kept);
     }
 
     /// Saves a quick capture to the Inbox; an empty one is just dropped.
@@ -436,7 +443,10 @@ impl App {
     /// Keeps an error to show it instead of losing it.
     pub(crate) fn report<T>(&mut self, result: Result<T>) -> Option<T> {
         result
-            .map_err(|e| self.error = Some(format!("{}: {e}", strings::ERROR)))
+            .map_err(|e| {
+                tracing::error!("operation failed: {e}");
+                self.error = Some(strings::error(&e));
+            })
             .ok()
     }
 
@@ -462,6 +472,14 @@ impl App {
     pub(crate) fn sync_now(&self) {
         if let Some(sync) = &self.sync {
             sync.sync_now();
+        }
+    }
+
+    /// Opens the list of devices and asks the server for it.
+    pub(crate) fn show_devices(&mut self) {
+        if let Some(sync) = self.sync.as_mut() {
+            sync.devices(DeviceRequest::Load);
+            self.dialog = Some(Dialog::devices());
         }
     }
 
@@ -715,6 +733,8 @@ impl App {
         if self.report(saved).is_none() {
             // The screen must not show an order that was not saved.
             self.reload();
+        } else {
+            self.sync_changed();
         }
     }
 

@@ -838,3 +838,68 @@ async fn a_create_racing_another_for_the_same_id_is_a_409() {
     assert_eq!(counter(&app).await, 0);
     assert_eq!(count(&app, "notebooks").await, 1);
 }
+
+/// A device whose delete lost may already have pulled past the edit that beat
+/// it: only a new revision brings the row back to it.
+#[tokio::test]
+async fn a_skipped_delete_is_sent_back_to_the_device() {
+    let p = pair().await;
+    p.edit(&p.a, 2, content("Edited", "A")).await;
+    let before = counter(&p.app).await;
+
+    let result = p.edit(&p.b, 2, delete_group()).await;
+
+    assert_eq!(result["outcome"], "merged");
+    assert!(result["rev"].as_i64().unwrap() > before);
+    let rev: i64 = sqlx::query_scalar("SELECT rev FROM notes WHERE id = ?")
+        .bind(&p.note)
+        .fetch_one(&p.app.db.pool)
+        .await
+        .unwrap();
+    assert!(rev > before);
+}
+
+#[tokio::test]
+async fn a_skipped_notebook_delete_is_sent_back_to_the_device() {
+    let app = TestApp::start().await;
+    let a = app.login("PC").await.access_token;
+    let b = app.login("Laptop").await.access_token;
+    let notebook = new_id();
+    app.push(&a, &[notebook_change(&notebook, "Trip", "80")])
+        .await;
+    let rename = json!([{ "group": "name", "name": "Voyage" }]);
+    app.push(&a, &[edit_change("notebook", &notebook, 1, rename)])
+        .await;
+    let before = counter(&app).await;
+
+    let response = app
+        .push(&b, &[edit_change("notebook", &notebook, 1, delete_group())])
+        .await;
+
+    let results = results_of(response).await;
+    assert_eq!(results[0]["outcome"], "merged");
+    let rev: i64 = sqlx::query_scalar("SELECT rev FROM notebooks WHERE id = ?")
+        .bind(&notebook)
+        .fetch_one(&app.db.pool)
+        .await
+        .unwrap();
+    assert!(rev > before);
+}
+
+#[tokio::test]
+async fn the_copy_of_a_pinned_note_stays_next_to_it() {
+    let p = pair().await;
+    p.edit(&p.a, 2, json!([{ "group": "flags", "pinned": true }]))
+        .await;
+    p.edit(&p.a, 3, content("First", "A")).await;
+
+    let result = p.edit(&p.b, 2, content("Second", "B")).await;
+
+    assert_eq!(result["outcome"], "conflict_copy");
+    let copy_pinned: bool = sqlx::query_scalar("SELECT pinned FROM notes WHERE id <> ?")
+        .bind(&p.note)
+        .fetch_one(&p.app.db.pool)
+        .await
+        .unwrap();
+    assert!(copy_pinned);
+}

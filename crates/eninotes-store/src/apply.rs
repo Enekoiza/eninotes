@@ -59,6 +59,30 @@ impl Pending {
 }
 
 impl Store {
+    /// Brings back every deleted notebook that still holds a live note, so that
+    /// the note is not orphaned (SRS 6.4), and queues that for the server.
+    /// Only right after a whole pull: halfway, the notes may still be on a
+    /// later page. Returns how many came back.
+    pub fn restore_notebooks_in_use(&self) -> Result<u64> {
+        self.run(async {
+            let mut tx = self.write_tx().await?;
+            let restored = sqlx::query(
+                "UPDATE notebooks SET deleted_at = NULL, purged = 0
+                 WHERE deleted_at IS NOT NULL
+                   AND EXISTS (SELECT 1 FROM notes n
+                               WHERE n.notebook_id = notebooks.id AND n.deleted_at IS NULL)
+                   AND NOT EXISTS (SELECT 1 FROM outbox o
+                                   WHERE o.entity = 'notebook' AND o.entity_id = notebooks.id
+                                     AND json_extract(o.fields, '$.lifecycle') IS NOT NULL)",
+            )
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            tx.commit().await?;
+            Ok(restored)
+        })
+    }
+
     /// Applies one page in a single transaction and remembers how far the
     /// device has got. A field group with a change still waiting to be sent is
     /// left as it is; it goes out on the next push (SRS 6.3).
@@ -127,6 +151,7 @@ async fn apply_notebook(db: &mut SqliteConnection, row: &NotebookRow) -> Result<
              position = CASE WHEN ? THEN position ELSE ? END,
              color = CASE WHEN ? THEN color ELSE ? END,
              deleted_at = CASE WHEN ? THEN deleted_at ELSE ? END,
+             purged = CASE WHEN ? OR ? IS NOT NULL THEN purged ELSE 0 END,
              updated_at = CASE WHEN ? THEN updated_at ELSE ? END,
              is_default = ?,
              created_at = ?,
@@ -139,6 +164,8 @@ async fn apply_notebook(db: &mut SqliteConnection, row: &NotebookRow) -> Result<
     .bind(&row.position)
     .bind(pending.color)
     .bind(&row.color)
+    .bind(pending.lifecycle)
+    .bind(&row.deleted_at)
     .bind(pending.lifecycle)
     .bind(&row.deleted_at)
     .bind(pending.any)
@@ -246,6 +273,7 @@ async fn apply_note(db: &mut SqliteConnection, row: &NoteRow) -> Result<()> {
              position = CASE WHEN ?4 THEN position ELSE ?6 END,
              pinned = CASE WHEN ?7 THEN pinned ELSE ?8 END,
              deleted_at = CASE WHEN ?9 THEN deleted_at ELSE ?10 END,
+             purged = CASE WHEN ?9 OR ?10 IS NOT NULL THEN purged ELSE 0 END,
              updated_at = CASE WHEN ?11 THEN updated_at ELSE ?12 END,
              rev = ?13,
              origin = ?15

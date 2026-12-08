@@ -140,7 +140,8 @@ impl Store {
     /// unless they hold changes that were never sent. The server purged
     /// those, so what is left of them is sent again as new, with the notebook
     /// that holds it. A notebook only known from its notes is sent with the
-    /// time it is sent as its dates. Ends the resync.
+    /// time it is sent as its dates. Ends the resync. What was purged from the
+    /// trash and the server no longer has is forgotten, not sent again.
     pub fn drop_unseen(
         &self,
         notebooks: &std::collections::HashSet<String>,
@@ -187,6 +188,9 @@ impl Store {
             ))
             .execute(&mut *tx)
             .await?;
+            // What was purged from the trash and the server no longer has goes
+            // now, so that it keeps no notebook alive.
+            crate::trash::sweep(&mut tx).await?;
             // A notebook only known from its notes has no dates yet: it is
             // sent with the time it is sent.
             sqlx::query(concat!(
@@ -227,6 +231,7 @@ impl Store {
             )
             .execute(&mut *tx)
             .await?;
+            crate::trash::sweep(&mut tx).await?;
             sqlx::query("DROP TABLE seen").execute(&mut *tx).await?;
             sqlx::query("DELETE FROM sync_state WHERE key = 'resync_in_progress'")
                 .execute(&mut *tx)
@@ -245,7 +250,8 @@ impl Store {
     /// is queued as new. Returns whether that happened. Another address for
     /// the same account keeps everything. A notebook only known from its notes
     /// is sent with the time it is sent as its dates, or forgotten when it
-    /// holds no note.
+    /// holds no note, or only notes purged from the trash. What was purged from
+    /// the trash is forgotten rather than sent to the new account.
     pub fn begin_session(&self, server_url: &str, account: &str, device_id: &str) -> Result<bool> {
         let account = account.trim().to_lowercase();
         let now = self.now();
@@ -269,11 +275,14 @@ impl Store {
                     .execute(&mut *tx)
                     .await?;
                 // A notebook only known from its notes: forgotten when it holds
-                // none any more, otherwise sent with the time it is sent.
+                // none any more, counting none that was purged from the trash
+                // (those are swept below), otherwise sent with the time it is
+                // sent.
                 sqlx::query(
                     "DELETE FROM notebooks
                      WHERE created_at = ''
-                       AND NOT EXISTS (SELECT 1 FROM notes WHERE notebook_id = notebooks.id)
+                       AND NOT EXISTS (SELECT 1 FROM notes
+                                       WHERE notebook_id = notebooks.id AND purged = 0)
                        AND id NOT IN (SELECT entity_id FROM outbox WHERE entity = 'notebook')",
                 )
                 .execute(&mut *tx)
@@ -307,6 +316,7 @@ impl Store {
                 .bind(&now)
                 .execute(&mut *tx)
                 .await?;
+                crate::trash::sweep(&mut tx).await?;
             }
             for (key, value) in [
                 ("server_url", server_url),

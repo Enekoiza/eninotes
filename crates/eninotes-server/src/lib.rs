@@ -16,7 +16,7 @@ pub mod vault;
 
 use std::{net::SocketAddr, sync::Arc};
 
-use axum::{Json, Router, routing::get};
+use axum::{Json, Router, http::StatusCode, routing::get};
 use sqlx::MySqlPool;
 use tokio::net::TcpListener;
 use utoipa::{
@@ -24,6 +24,8 @@ use utoipa::{
     openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
+
+use crate::error::ApiError;
 
 const PASSWORD_CHECKS_AT_ONCE: usize = 3;
 
@@ -107,6 +109,13 @@ pub fn app(state: AppState) -> Router {
         .merge(auth)
         .merge(mcp::remote::routes())
         .route("/v1/openapi.json", get(move || async move { document }))
+        .fallback(async || ApiError::new(StatusCode::NOT_FOUND, "No such route"))
+        .method_not_allowed_fallback(async || {
+            ApiError::new(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "This route does not take that method",
+            )
+        })
         .with_state(state)
 }
 

@@ -11,6 +11,7 @@ eninotes-proto = { version = "0.2.0", path = "../eninotes-proto" }
 jiff = "1.1.0"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 tokio = { version = "1.54.1", features = ["rt"] }
+tracing = "0.1.44"
 uuid = { version = "1.29.3", features = ["v7"] }
 
 [dev-dependencies]

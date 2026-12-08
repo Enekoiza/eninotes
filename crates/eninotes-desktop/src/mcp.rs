@@ -163,7 +163,7 @@ impl App {
             setup.unseen_remote_key = None;
             setup.parked = None;
             if let Err(error) = setup.keys.clear() {
-                eprintln!("cannot forget the MCP key: {error}");
+                tracing::error!("cannot forget the MCP key: {error}");
             }
         }
         if let Some(screen) = &mut self.mcp {
@@ -181,7 +181,7 @@ impl App {
             ))
         };
         read()
-            .map_err(|error| eprintln!("cannot read the account: {error}"))
+            .map_err(|error| tracing::error!("cannot read the account: {error}"))
             .ok()
     }
 
@@ -249,7 +249,7 @@ impl App {
             && matches!(setup.keys.load(), Ok(None))
             && let Err(error) = setup.keys.save(&connection)
         {
-            eprintln!("cannot keep the MCP key: {error}");
+            tracing::error!("cannot keep the MCP key: {error}");
         }
     }
 
@@ -345,7 +345,7 @@ impl App {
             screen.new_remote_key = new_remote_key;
         }
         screen.error = saved.err().map(|error| {
-            eprintln!("cannot keep the MCP key: {error}");
+            tracing::error!("cannot keep the MCP key: {error}");
             strings::mcp_failed(error.failure())
         });
         screen.view = Some(View {
@@ -397,7 +397,7 @@ impl App {
                 screen.error = None;
             }
             Err(error) => {
-                eprintln!("cannot keep the MCP key: {error}");
+                tracing::error!("cannot keep the MCP key: {error}");
                 screen.error = Some(strings::mcp_failed(error.failure()));
             }
         }

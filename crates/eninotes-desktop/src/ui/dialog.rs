@@ -2,12 +2,14 @@
 
 use eframe::egui::{Context, Id, Key, Modal, TextEdit, Ui, ViewportCommand};
 use eninotes_core::notebook::{MAX_NAME_CHARS, Notebook, validate_name};
+use eninotes_proto::DeviceInfo;
+use jiff::{Timestamp, tz::TimeZone};
 use uuid::Uuid;
 
 use crate::{
     app::App,
     strings,
-    sync::{McpRequest, SignIn, SignInError},
+    sync::{DeviceRequest, McpError, McpRequest, SignIn, SignInError},
 };
 
 pub enum Dialog {
@@ -30,6 +32,17 @@ pub enum Dialog {
     CloseUnsaved,
     /// Signs this PC in to the sync server (FR-SY-01).
     SignIn(SignInForm),
+    /// The devices of the account (FR-SY-07).
+    Devices(Devices),
+}
+
+/// What is known of the devices, and the one about to be revoked.
+#[derive(Default)]
+pub struct Devices {
+    list: Vec<DeviceInfo>,
+    error: Option<String>,
+    waiting: bool,
+    revoking: Option<(String, String)>,
 }
 
 #[derive(Default)]
@@ -82,6 +95,14 @@ impl Dialog {
         })
     }
 
+    /// The list, which has just been asked for.
+    pub fn devices() -> Self {
+        Self::Devices(Devices {
+            waiting: true,
+            ..Devices::default()
+        })
+    }
+
     pub fn delete_notebook(notebook: &Notebook) -> Self {
         Self::DeleteNotebook {
             id: notebook.id,
@@ -116,6 +137,19 @@ pub fn show(app: &mut App, ctx: &Context) {
             None => {}
         }
     }
+    if let Dialog::Devices(devices) = &mut dialog
+        && devices.waiting
+        && let Some(answer) = app.sync.as_mut().and_then(|sync| sync.poll_devices())
+    {
+        devices.waiting = false;
+        match answer {
+            Ok(list) => {
+                devices.list = list;
+                devices.error = None;
+            }
+            Err(error) => devices.error = Some(devices_message(error)),
+        }
+    }
     let waiting = matches!(&dialog, Dialog::SignIn(form) if form.waiting);
     let modal = Modal::new(Id::unique("dialog")).show(ctx, |ui| match &mut dialog {
         Dialog::Name { name, focus, .. } => name_field(ui, name, focus),
@@ -140,6 +174,7 @@ pub fn show(app: &mut App, ctx: &Context) {
             buttons(ui, strings::CLOSE_ANYWAY, true, true)
         }
         Dialog::SignIn(form) => sign_in_form(ui, form),
+        Dialog::Devices(devices) => device_list(ui, devices, &app.time_zone),
     });
     let answer = if modal.should_close() && !waiting {
         Answer::Cancelled
@@ -170,6 +205,15 @@ pub fn show(app: &mut App, ctx: &Context) {
                 }
                 app.dialog = Some(Dialog::SignIn(form));
             }
+            Dialog::Devices(mut devices) => {
+                if let Some((id, _)) = devices.revoking.take() {
+                    if let Some(sync) = app.sync.as_mut() {
+                        sync.devices(DeviceRequest::Revoke(id));
+                        devices.waiting = true;
+                    }
+                    app.dialog = Some(Dialog::Devices(devices));
+                }
+            }
             Dialog::Name { id: None, name, .. } => app.create_notebook(&name),
             Dialog::Name {
                 id: Some(id), name, ..
@@ -183,6 +227,68 @@ pub fn show(app: &mut App, ctx: &Context) {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
         },
+    }
+}
+
+fn devices_message(error: McpError) -> String {
+    match error {
+        McpError::SignedOut => strings::DEVICES_SIGNED_OUT.to_owned(),
+        McpError::Offline => strings::DEVICES_OFFLINE.to_owned(),
+        McpError::Failed(failure) => strings::devices_failed(failure),
+    }
+}
+
+/// `Confirmed` only revokes the device that was asked about.
+fn device_list(ui: &mut Ui, devices: &mut Devices, zone: &TimeZone) -> Answer {
+    if let Some((_, name)) = &devices.revoking {
+        ui.label(strings::confirm_revoke_device(name));
+        return match buttons(ui, strings::REVOKE_DEVICE_CONFIRM, true, true) {
+            // Back to the list, not out of it.
+            Answer::Cancelled => {
+                devices.revoking = None;
+                ui.ctx().request_repaint();
+                Answer::Waiting
+            }
+            answer => answer,
+        };
+    }
+    ui.heading(strings::DEVICES);
+    if devices.waiting {
+        ui.label(strings::DEVICES_LOADING);
+    }
+    if let Some(error) = &devices.error {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+    for device in &devices.list {
+        ui.horizontal(|ui| {
+            let seen = Timestamp::from_second(device.last_seen_at)
+                .map(|at| strings::date_time(&at.to_string(), zone))
+                .unwrap_or_default();
+            let mut line = format!("{} · {seen}", device.name);
+            for (applies, mark) in [
+                (device.current, strings::THIS_DEVICE),
+                (device.revoked, strings::DEVICE_REVOKED),
+            ] {
+                if applies {
+                    line.push_str(" · ");
+                    line.push_str(mark);
+                }
+            }
+            ui.label(line);
+            if !device.current
+                && !device.revoked
+                && !devices.waiting
+                && ui.button(strings::REVOKE_DEVICE).clicked()
+            {
+                devices.revoking = Some((device.id.clone(), device.name.clone()));
+                ui.ctx().request_repaint();
+            }
+        });
+    }
+    if ui.button(strings::CLOSE).clicked() {
+        Answer::Cancelled
+    } else {
+        Answer::Waiting
     }
 }
 

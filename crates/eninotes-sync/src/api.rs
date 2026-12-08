@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use eninotes_proto::{
-    LoginRequest, McpActivity, McpKeyResponse, McpSettings, McpStatus, PullResponse, PushRequest,
-    PushResponse, RefreshRequest, TokenResponse,
+    DeviceInfo, LoginRequest, McpActivity, McpKeyResponse, McpSettings, McpStatus, PullResponse,
+    PushRequest, PushResponse, RefreshRequest, TokenResponse,
 };
 use reqwest::{StatusCode, blocking::Client};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -40,8 +40,11 @@ pub fn server_url(input: &str) -> Option<String> {
     allowed.then(|| url.as_str().trim_end_matches('/').to_owned())
 }
 
-/// What a signed-in device does with the MCP integration (SRS 8.3).
+/// What a signed-in device does with the other devices (FR-SY-07) and with the
+/// MCP integration (SRS 8.3).
 pub trait ManagementApi {
+    fn devices(&self, access_token: &str) -> Result<Vec<DeviceInfo>>;
+    fn revoke_device(&self, access_token: &str, id: &str) -> Result<()>;
     fn mcp_status(&self, access_token: &str) -> Result<McpStatus>;
     fn save_mcp_settings(&self, access_token: &str, settings: &McpSettings) -> Result<McpSettings>;
     fn new_mcp_key(&self, access_token: &str) -> Result<McpKeyResponse>;
@@ -61,6 +64,8 @@ impl HttpApi {
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(60))
+            // The API never redirects, and following one could leave HTTPS.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("an HTTP client with default settings");
         Self {
@@ -165,6 +170,26 @@ impl Api for HttpApi {
 }
 
 impl ManagementApi for HttpApi {
+    fn devices(&self, access_token: &str) -> Result<Vec<DeviceInfo>> {
+        read(
+            self.client
+                .get(self.url("/v1/devices"))
+                .bearer_auth(access_token)
+                .send(),
+        )
+    }
+
+    fn revoke_device(&self, access_token: &str, id: &str) -> Result<()> {
+        // The answer has no body.
+        accepted(
+            self.client
+                .delete(self.url(&format!("/v1/devices/{id}")))
+                .bearer_auth(access_token)
+                .send(),
+        )?;
+        Ok(())
+    }
+
     fn mcp_status(&self, access_token: &str) -> Result<McpStatus> {
         read(
             self.client

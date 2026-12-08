@@ -29,6 +29,18 @@ pub struct Summary {
     pub pulled: usize,
     /// Whether everything was fetched again after a `Gone`.
     pub resynced: bool,
+    /// Deleted notebooks brought back because they still hold a live note,
+    /// counted each time one comes back.
+    pub restored: usize,
+}
+
+/// A page of a download that has just been applied.
+#[derive(Clone, Copy, Debug)]
+pub struct Page {
+    /// Part of the first download of this device (FR-SY-08).
+    pub first: bool,
+    /// Rows received so far in this download.
+    pub received: usize,
 }
 
 struct Access {
@@ -52,6 +64,8 @@ pub struct Engine<A, C> {
     api: A,
     credentials: C,
     access: Option<Access>,
+    on_page: Option<Box<dyn Fn(Page) + Send>>,
+    on_restore: Option<Box<dyn Fn(usize) + Send>>,
 }
 
 impl<A: Api, C: CredentialStore> Engine<A, C> {
@@ -60,7 +74,20 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
             api,
             credentials,
             access: None,
+            on_page: None,
+            on_restore: None,
         }
+    }
+
+    /// `hear` is told of each page as soon as it is in the store.
+    pub fn on_page(&mut self, hear: impl Fn(Page) + Send + 'static) {
+        self.on_page = Some(Box::new(hear));
+    }
+
+    /// `hear` is told how many deleted notebooks were brought back as soon as
+    /// that is in the store, also if the rest of the round then fails.
+    pub fn on_restore(&mut self, hear: impl Fn(usize) + Send + 'static) {
+        self.on_restore = Some(Box::new(hear));
     }
 
     pub fn credentials(&self) -> &C {
@@ -104,17 +131,34 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
     /// pulled fetches first, so that it takes the server's Inbox before it
     /// could send its own. A refused change stays queued; the others and the
     /// pull still go, then the refusal is returned with what the round did.
+    /// Every push that sends something is followed by a pull. After the last
+    /// pull, deleted notebooks that still hold a live note are brought back and
+    /// sent; once more if the pull after that brings another such delete.
     pub fn sync_once(&mut self, store: &Store) -> Result<Summary> {
         let mut summary = Summary::default();
         let first_time = store.sync_value("last_pulled_rev")?.is_none();
-        let refused = if first_time {
+        let mut refused = if first_time {
             self.pull(store, &mut summary)?;
-            self.push(store, &mut summary)?
+            self.push_then_pull(store, &mut summary)?
         } else {
             let refused = self.push(store, &mut summary)?;
             self.pull(store, &mut summary)?;
             refused
         };
+        // The pull that follows a restore can bring the delete of another notebook
+        // that still holds a live note: one more pass, after that last pull, at most.
+        for _ in 0..2 {
+            let restored = store.restore_notebooks_in_use()?;
+            if restored == 0 {
+                break;
+            }
+            summary.restored += restored as usize;
+            if let Some(hear) = &self.on_restore {
+                hear(restored as usize);
+            }
+            let again = self.push_then_pull(store, &mut summary)?;
+            refused = refused.or(again);
+        }
         match refused {
             None => Ok(summary),
             Some(cause) => Err(Error::Refused {
@@ -122,6 +166,19 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
                 summary,
             }),
         }
+    }
+
+    /// Sends what is queued and, if anything went out, pulls: the server takes a
+    /// stale base as this device's own only while its device id stays the same,
+    /// and a new sign-in gets a new one, so what this device wrote must be seen
+    /// at its new revisions before it is edited again.
+    fn push_then_pull(&mut self, store: &Store, summary: &mut Summary) -> Result<Option<Error>> {
+        let before = summary.pushed;
+        let refused = self.push(store, summary)?;
+        if summary.pushed > before {
+            self.pull(store, summary)?;
+        }
+        Ok(refused)
     }
 
     /// Sends everything queued that the server does not refuse. Returns the
@@ -198,6 +255,8 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
     }
 
     fn pull(&mut self, store: &Store, summary: &mut Summary) -> Result<()> {
+        let first = store.sync_value("last_pulled_rev")?.is_none();
+        let before = summary.pulled;
         let mut since = match store.sync_value("last_pulled_rev")? {
             Some(text) => text.parse().unwrap_or(0),
             None => 0,
@@ -231,6 +290,12 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
             }
             summary.pulled += page.notebooks.len() + page.notes.len();
             store.apply_pull(&page)?;
+            if let Some(hear) = &self.on_page {
+                hear(Page {
+                    first,
+                    received: summary.pulled - before,
+                });
+            }
             since = page.next_since;
             if !page.has_more {
                 break;

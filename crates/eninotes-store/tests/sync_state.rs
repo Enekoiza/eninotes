@@ -317,7 +317,7 @@ fn a_reopened_note_after_a_conflict_saves_from_the_base() {
 }
 
 #[test]
-fn an_edit_made_while_a_change_was_on_the_way_stays_queued_from_the_new_revision() {
+fn an_edit_made_while_a_change_was_on_the_way_stays_queued_from_the_revision_seen() {
     let test = TestStore::new();
     let note = test.store.create_note(test.inbox()).unwrap();
     test.settle_all();
@@ -336,7 +336,7 @@ fn an_edit_made_while_a_change_was_on_the_way_stays_queued_from_the_new_revision
         .unwrap();
     let left = test.store.pending_changes(200).unwrap();
     assert_eq!(left.len(), 1);
-    assert_eq!(left[0].base_rev, Some(5));
+    assert_eq!(left[0].base_rev, Some(1));
     assert!(left[0].groups.contains(&Group::Content {
         title: "dos".into(),
         body: String::new()
@@ -707,5 +707,322 @@ fn a_pin_made_while_an_accepted_text_was_on_the_way_sends_only_the_pin() {
     let left = test.store.pending_changes(200).unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].groups, [Group::Flags { pinned: true }]);
-    assert_eq!(left[0].base_rev, Some(5));
+    assert_eq!(left[0].base_rev, Some(1));
+}
+
+fn queued_delete(test: &TestStore, id: uuid::Uuid) -> bool {
+    test.store.pending_changes(200).unwrap().iter().any(|c| {
+        c.id == id.to_string()
+            && c.groups.iter().any(|g| {
+                matches!(
+                    g,
+                    Group::Lifecycle {
+                        deleted_at: Some(_)
+                    }
+                )
+            })
+    })
+}
+
+#[test]
+fn emptying_the_trash_still_sends_an_unsent_delete() {
+    let test = TestStore::new();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    let book = test.store.create_notebook("libro").unwrap();
+    let inside = test.store.create_note(book.id).unwrap();
+    test.settle_all();
+    test.store.delete_note(note.id).unwrap();
+    test.store.delete_notebook(book.id).unwrap();
+
+    test.store.empty_trash().unwrap();
+
+    let trash = test.store.trash().unwrap();
+    assert!(trash.notes.is_empty() && trash.notebooks.is_empty());
+    assert!(queued_delete(&test, note.id));
+    assert!(queued_delete(&test, inside.id));
+    assert!(queued_delete(&test, book.id));
+}
+
+#[test]
+fn the_30_day_purge_still_sends_an_unsent_delete() {
+    let test = TestStore::new();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    test.settle_all();
+    test.store.delete_note(note.id).unwrap();
+    test.clock
+        .advance(jiff::SignedDuration::from_hours(31 * 24));
+
+    test.store.purge_expired().unwrap();
+
+    assert!(test.store.trash().unwrap().notes.is_empty());
+    assert!(queued_delete(&test, note.id));
+}
+
+#[test]
+fn a_purged_row_goes_once_the_server_accepts_the_delete() {
+    let test = TestStore::new();
+    let book = test.store.create_notebook("libro").unwrap();
+    let inside = test.store.create_note(book.id).unwrap();
+    test.settle_all();
+    test.store.delete_notebook(book.id).unwrap();
+    test.store.empty_trash().unwrap();
+    assert!(queued_delete(&test, inside.id));
+
+    test.settle_all();
+
+    assert!(test.store.note_rev(inside.id).is_err());
+    assert!(test.store.pending_changes(200).unwrap().is_empty());
+}
+
+#[test]
+fn a_purge_never_takes_a_live_note_with_its_notebook() {
+    let test = TestStore::new();
+    let book = test.store.create_notebook("libro").unwrap();
+    test.settle_all();
+    let note = test.store.create_note(book.id).unwrap();
+    test.settle_all();
+    // As another device's delete of the notebook would arrive.
+    test.store
+        .apply_pull(&eninotes_proto::PullResponse {
+            notebooks: vec![eninotes_proto::NotebookRow {
+                id: book.id.to_string(),
+                name: "libro".into(),
+                position: book.position.to_string(),
+                color: None,
+                is_default: false,
+                created_at: "2026-12-05T10:00:00.000Z".into(),
+                updated_at: "2026-12-05T10:00:00.000Z".into(),
+                deleted_at: Some("2026-12-05T10:00:00.000Z".into()),
+                rev: 9,
+            }],
+            notes: Vec::new(),
+            next_since: 9,
+            has_more: false,
+        })
+        .unwrap();
+
+    test.store.empty_trash().unwrap();
+
+    assert_eq!(rev_of_note(&test, note.id), Some(1));
+}
+
+/// A notebook deleted by another device and then purged here, holding a note
+/// trashed later that is not old enough to be purged yet.
+fn purged_notebook_with_a_later_trashed_note(test: &TestStore) -> (uuid::Uuid, uuid::Uuid) {
+    const WHEN: &str = "2026-12-05T09:00:00.000Z";
+    let book = test.store.create_notebook("libro").unwrap();
+    let note = test.store.create_note(book.id).unwrap();
+    test.settle_all();
+    test.store
+        .apply_pull(&eninotes_proto::PullResponse {
+            notebooks: vec![eninotes_proto::NotebookRow {
+                id: book.id.to_string(),
+                name: "libro".into(),
+                position: book.position.to_string(),
+                color: None,
+                is_default: false,
+                created_at: WHEN.into(),
+                updated_at: WHEN.into(),
+                deleted_at: Some(WHEN.into()),
+                rev: 9,
+            }],
+            notes: Vec::new(),
+            next_since: 9,
+            has_more: false,
+        })
+        .unwrap();
+    test.clock.advance(jiff::SignedDuration::from_hours(1));
+    test.store.delete_note(note.id).unwrap();
+    test.clock
+        .advance(jiff::SignedDuration::from_hours(30 * 24 - 1));
+    test.store.purge_expired().unwrap();
+    (book.id, note.id)
+}
+
+#[test]
+fn a_purge_never_takes_a_trashed_note_with_its_notebook() {
+    let test = TestStore::new();
+
+    let (_, inside) = purged_notebook_with_a_later_trashed_note(&test);
+
+    assert!(test.store.note_rev(inside).is_ok());
+    assert!(queued_delete(&test, inside));
+    assert!(
+        test.store
+            .trash()
+            .unwrap()
+            .notes
+            .iter()
+            .any(|n| n.note.id == inside)
+    );
+}
+
+#[test]
+fn restoring_a_note_keeps_its_notebook_after_a_later_purge() {
+    let test = TestStore::new();
+    let (book, inside) = purged_notebook_with_a_later_trashed_note(&test);
+
+    test.store.restore_note(inside).unwrap();
+    test.settle_all();
+    test.store.delete_note(inside).unwrap();
+    test.store.empty_trash().unwrap();
+    test.settle_all();
+
+    assert!(test.store.notebooks().unwrap().iter().any(|n| n.id == book));
+}
+
+#[test]
+fn restoring_a_purged_notebook_keeps_it_and_its_notes() {
+    let test = TestStore::new();
+    let book = test.store.create_notebook("libro").unwrap();
+    test.store.create_note(book.id).unwrap();
+    test.settle_all();
+    test.store.delete_notebook(book.id).unwrap();
+    test.store.empty_trash().unwrap();
+
+    test.store.restore_notebook(book.id).unwrap();
+    test.settle_all();
+
+    assert_eq!(test.store.notes(book.id).unwrap().len(), 1);
+    assert!(
+        test.store
+            .notebooks()
+            .unwrap()
+            .iter()
+            .any(|n| n.id == book.id)
+    );
+}
+
+#[test]
+fn signing_in_to_another_account_forgets_what_was_purged_from_the_trash() {
+    let test = TestStore::new();
+    test.store
+        .begin_session("https://a.example", "a@x", "device-a")
+        .unwrap();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    let book = test.store.create_notebook("libro").unwrap();
+    let inside = test.store.create_note(book.id).unwrap();
+    test.settle_all();
+    test.store.delete_note(note.id).unwrap();
+    test.store.delete_notebook(book.id).unwrap();
+    test.store.empty_trash().unwrap();
+    assert!(queued_delete(&test, note.id));
+
+    assert!(
+        test.store
+            .begin_session("https://a.example", "b@x", "device-b")
+            .unwrap()
+    );
+
+    assert!(test.store.note_rev(note.id).is_err());
+    assert!(test.store.note_rev(inside.id).is_err());
+    assert!(pending_of(&test, note.id).is_none());
+    assert!(pending_of(&test, inside.id).is_none());
+    assert!(pending_of(&test, book.id).is_none());
+}
+
+#[test]
+fn a_resync_forgets_what_was_purged_from_the_trash() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let note = test.store.create_note(inbox).unwrap();
+    let book = test.store.create_notebook("libro").unwrap();
+    let inside = test.store.create_note(book.id).unwrap();
+    test.settle_all();
+    test.store.delete_note(note.id).unwrap();
+    test.store.delete_notebook(book.id).unwrap();
+    test.store.empty_trash().unwrap();
+    assert!(queued_delete(&test, note.id));
+
+    test.store.drop_unseen(&set(&[inbox]), &set(&[])).unwrap();
+
+    assert!(test.store.note_rev(note.id).is_err());
+    assert!(test.store.note_rev(inside.id).is_err());
+    assert!(pending_of(&test, note.id).is_none());
+    assert!(pending_of(&test, inside.id).is_none());
+    assert!(pending_of(&test, book.id).is_none());
+}
+
+#[test]
+fn signing_in_to_another_account_forgets_a_pending_notebook_holding_only_purged_notes() {
+    let test = TestStore::new();
+    test.store
+        .begin_session("https://a.example", "a@x", "device-a")
+        .unwrap();
+    test.settle_all();
+    let stub = uuid::Uuid::now_v7();
+    let note = uuid::Uuid::now_v7();
+    pulled(&test, note, stub, "remota", 5);
+    test.store.delete_note(note).unwrap();
+    test.store.empty_trash().unwrap();
+
+    assert!(
+        test.store
+            .begin_session("https://a.example", "b@x", "device-b")
+            .unwrap()
+    );
+
+    assert!(test.store.notebooks().unwrap().iter().all(|n| n.id != stub));
+    assert!(pending_of(&test, stub).is_none());
+    assert!(test.store.note_rev(note).is_err());
+}
+
+#[test]
+fn a_resync_forgets_a_pending_notebook_holding_only_purged_notes() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    test.settle_all();
+    let stub = uuid::Uuid::now_v7();
+    let note = uuid::Uuid::now_v7();
+    pulled(&test, note, stub, "remota", 5);
+    test.store.delete_note(note).unwrap();
+    test.store.empty_trash().unwrap();
+
+    test.store.drop_unseen(&set(&[inbox]), &set(&[])).unwrap();
+
+    assert!(test.store.notebooks().unwrap().iter().all(|n| n.id != stub));
+    assert!(pending_of(&test, stub).is_none());
+    assert!(test.store.note_rev(note).is_err());
+}
+
+#[test]
+fn a_resync_forgets_a_notebook_the_server_purged_when_it_holds_only_purged_notes() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let book = test.store.create_notebook("libro").unwrap();
+    let note = test.store.create_note(book.id).unwrap();
+    test.settle_all();
+    test.store.delete_note(note.id).unwrap();
+    test.store.empty_trash().unwrap();
+
+    test.store.drop_unseen(&set(&[inbox]), &set(&[])).unwrap();
+
+    assert!(
+        test.store
+            .notebooks()
+            .unwrap()
+            .iter()
+            .all(|n| n.id != book.id)
+    );
+    assert!(pending_of(&test, book.id).is_none());
+    assert!(test.store.note_rev(note.id).is_err());
+    assert!(test.store.pending_changes(200).unwrap().is_empty());
+}
+
+#[test]
+fn a_resync_keeps_the_delete_of_a_purged_note_the_server_still_has() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let book = test.store.create_notebook("libro").unwrap();
+    let note = test.store.create_note(book.id).unwrap();
+    test.settle_all();
+    test.store.delete_note(note.id).unwrap();
+    test.store.empty_trash().unwrap();
+
+    test.store
+        .drop_unseen(&set(&[inbox, book.id]), &set(&[note.id]))
+        .unwrap();
+
+    assert!(test.store.note_rev(note.id).is_ok_and(|rev| rev == Some(1)));
+    assert!(queued_delete(&test, note.id));
 }

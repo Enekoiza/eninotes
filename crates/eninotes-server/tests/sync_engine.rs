@@ -12,7 +12,9 @@ use std::{
 };
 
 use common::{EMAIL, PASSWORD, TestApp};
-use eninotes_proto::{Group, LoginRequest, PullResponse, PushRequest, PushResponse, TokenResponse};
+use eninotes_proto::{
+    Group, LoginRequest, NotebookRow, PullResponse, PushRequest, PushResponse, TokenResponse,
+};
 use eninotes_store::Store;
 use eninotes_sync::{
     Api, CredentialStore, Engine, Error, Failure, Handover, HttpApi, MemoryCredentials, Result,
@@ -523,6 +525,138 @@ fn engine_for<A: Api>(api: A) -> Engine<A, MemoryCredentials> {
     let credentials = MemoryCredentials::default();
     credentials.save("stored").unwrap();
     Engine::new(api, credentials)
+}
+
+/// Answers pulls from a script, then with nothing new; applies every push, or
+/// fails them all.
+struct ScriptedRound {
+    pulls: RefCell<Vec<PullResponse>>,
+    push_fails: bool,
+    next_rev: Cell<i64>,
+}
+
+impl Api for ScriptedRound {
+    fn login(&self, _: &LoginRequest) -> Result<TokenResponse> {
+        unreachable!("no login in this test")
+    }
+    fn refresh(&self, _: &str) -> Result<TokenResponse> {
+        Ok(tokens("device"))
+    }
+    fn push(&self, _: &str, request: &PushRequest) -> Result<PushResponse> {
+        if self.push_fails {
+            return Err(Error::Offline("timed out".into()));
+        }
+        let results = request
+            .changes
+            .iter()
+            .map(|change| {
+                let rev = self.next_rev.get();
+                self.next_rev.set(rev + 1);
+                eninotes_proto::ChangeResult {
+                    change_id: change.change_id.clone(),
+                    outcome: eninotes_proto::Outcome::Applied,
+                    rev,
+                }
+            })
+            .collect();
+        Ok(PushResponse { results })
+    }
+    fn pull(&self, _: &str, since: i64, _: u32, _: bool) -> Result<PullResponse> {
+        let mut pulls = self.pulls.borrow_mut();
+        if pulls.is_empty() {
+            return Ok(page(since, false));
+        }
+        Ok(pulls.remove(0))
+    }
+}
+
+fn deleted_notebook(id: uuid::Uuid, rev: i64) -> NotebookRow {
+    let when = "2026-12-05T11:00:00.000Z";
+    NotebookRow {
+        id: id.to_string(),
+        name: "libro".into(),
+        position: "80".into(),
+        color: None,
+        is_default: false,
+        created_at: when.into(),
+        updated_at: when.into(),
+        deleted_at: Some(when.into()),
+        rev,
+    }
+}
+
+/// A store with two notebooks of one note each, nothing queued, that has pulled
+/// before.
+fn store_with_two_notebooks() -> (TempDir, Store, [uuid::Uuid; 2]) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("eninotes.db")).unwrap();
+    let books = ["A", "B"].map(|name| {
+        let book = store.create_notebook(name).unwrap().id;
+        store.create_note_with(book, "dentro", "").unwrap();
+        book
+    });
+    let settled: Vec<_> = store
+        .pending_changes(200)
+        .unwrap()
+        .iter()
+        .map(|c| eninotes_store::Settled {
+            change_id: c.change_id.clone(),
+            entity: c.entity,
+            id: c.id.clone(),
+            rev: Some(1),
+            content: None,
+        })
+        .collect();
+    store.settle_pushed(&settled).unwrap();
+    store.set_sync_value("last_pulled_rev", "5").unwrap();
+    (dir, store, books)
+}
+
+#[test]
+fn a_delete_brought_by_the_pull_after_a_restore_is_restored_too() {
+    let (_dir, store, [a, b]) = store_with_two_notebooks();
+    let mut engine = engine_for(ScriptedRound {
+        pulls: RefCell::new(vec![
+            PullResponse {
+                notebooks: vec![deleted_notebook(a, 6)],
+                ..page(6, false)
+            },
+            PullResponse {
+                notebooks: vec![deleted_notebook(b, 8)],
+                ..page(8, false)
+            },
+        ]),
+        push_fails: false,
+        next_rev: Cell::new(10),
+    });
+
+    let summary = engine.sync_once(&store).unwrap();
+
+    let books: Vec<_> = store.notebooks().unwrap().iter().map(|n| n.id).collect();
+    assert!(books.contains(&a));
+    assert!(books.contains(&b));
+    assert_eq!(summary.restored, 2);
+}
+
+#[test]
+fn a_restore_is_reported_even_if_the_round_then_fails() {
+    let (_dir, store, [a, _]) = store_with_two_notebooks();
+    let mut engine = engine_for(ScriptedRound {
+        pulls: RefCell::new(vec![PullResponse {
+            notebooks: vec![deleted_notebook(a, 6)],
+            ..page(6, false)
+        }]),
+        push_fails: true,
+        next_rev: Cell::new(10),
+    });
+    let heard = Arc::new(Mutex::new(0));
+    let record = heard.clone();
+    engine.on_restore(move |restored| *record.lock().unwrap() += restored);
+
+    assert!(matches!(engine.sync_once(&store), Err(Error::Offline(_))));
+
+    assert_eq!(*heard.lock().unwrap(), 1);
+    assert!(store.notebooks().unwrap().iter().any(|n| n.id == a));
 }
 
 #[test]
@@ -1065,4 +1199,283 @@ fn a_sign_in_overtaken_by_a_sign_out_changes_nothing() {
     assert!(matches!(result, Err(Error::NotSignedIn)));
     assert_eq!(store.sync_value("account").unwrap().as_deref(), Some("a@x"));
     assert_eq!(credentials.load().unwrap().as_deref(), Some("old"));
+}
+
+/// The two devices hold the same note, and the second has then changed its
+/// text without the first having heard of it.
+fn changed_elsewhere<A: Api>(app: &TestApp, first: &mut Pc<A>) -> uuid::Uuid {
+    let inbox = first.store.notebooks().unwrap()[0].id;
+    let note = first.store.create_note(inbox).unwrap();
+    first.store.update_note(note.id, "original", "").unwrap();
+    first.sync().unwrap();
+    let mut second = Pc::sign_in(app, "dos");
+    second.sync().unwrap();
+    second.store.update_note(note.id, "de dos", "").unwrap();
+    second.sync().unwrap();
+    note.id
+}
+
+fn assert_both_texts_survive<A: Api>(app: &TestApp, first: &mut Pc<A>) {
+    first.sync().unwrap();
+    let mut third = Pc::sign_in(app, "tres");
+    third.sync().unwrap();
+    let titles = third.titles();
+    assert_eq!(titles.len(), 2, "{titles:?}");
+    assert_eq!(titles[0], "de dos");
+    assert!(
+        titles[1].starts_with("de uno (conflicto, uno, "),
+        "{titles:?}"
+    );
+}
+
+#[test]
+fn typing_while_a_pin_is_on_the_way_keeps_the_other_devices_text() {
+    let (_runtime, app) = start();
+    let during: Hook = Rc::new(RefCell::new(None));
+    let mut first = Pc::with_api(
+        RunsDuringPush {
+            inner: HttpApi::new(&app.url("")),
+            during: during.clone(),
+            sent: Rc::default(),
+        },
+        "uno",
+    );
+    let id = changed_elsewhere(&app, &mut first);
+    first.store.set_pinned(id, true).unwrap();
+    let path = first._dir.path().join("eninotes.db");
+    *during.borrow_mut() = Some(Box::new(move || {
+        let other = Store::open(&path).unwrap();
+        other.update_note(id, "de uno", "").unwrap();
+    }));
+
+    first.sync().unwrap();
+
+    assert_both_texts_survive(&app, &mut first);
+}
+
+/// Everything works except the next pull, once asked to fail.
+struct LosesOnePull {
+    inner: HttpApi,
+    lose: Rc<Cell<bool>>,
+}
+
+impl Api for LosesOnePull {
+    fn login(&self, request: &LoginRequest) -> Result<TokenResponse> {
+        self.inner.login(request)
+    }
+    fn refresh(&self, refresh_token: &str) -> Result<TokenResponse> {
+        self.inner.refresh(refresh_token)
+    }
+    fn push(&self, access_token: &str, request: &PushRequest) -> Result<PushResponse> {
+        self.inner.push(access_token, request)
+    }
+    fn pull(&self, token: &str, since: i64, limit: u32, resync: bool) -> Result<PullResponse> {
+        if self.lose.replace(false) {
+            return Err(Error::Offline("timed out".into()));
+        }
+        self.inner.pull(token, since, limit, resync)
+    }
+}
+
+#[test]
+fn an_edit_after_a_failed_pull_keeps_the_other_devices_text() {
+    let (_runtime, app) = start();
+    let lose = Rc::new(Cell::new(false));
+    let mut first = Pc::with_api(
+        LosesOnePull {
+            inner: HttpApi::new(&app.url("")),
+            lose: lose.clone(),
+        },
+        "uno",
+    );
+    let id = changed_elsewhere(&app, &mut first);
+    first.store.set_pinned(id, true).unwrap();
+    lose.set(true);
+    assert!(matches!(first.sync(), Err(Error::Offline(_))));
+
+    first.store.update_note(id, "de uno", "").unwrap();
+
+    assert_both_texts_survive(&app, &mut first);
+}
+
+/// Two devices that both hold a notebook with one note in it.
+fn shared_notebook(app: &TestApp) -> (Pc<HttpApi>, Pc<HttpApi>, uuid::Uuid, uuid::Uuid) {
+    let mut first = Pc::sign_in(app, "uno");
+    let book = first.store.create_notebook("libro").unwrap().id;
+    let note = first.store.create_note(book).unwrap().id;
+    first.store.update_note(note, "dentro", "").unwrap();
+    first.sync().unwrap();
+    let mut second = Pc::sign_in(app, "dos");
+    second.sync().unwrap();
+    (first, second, book, note)
+}
+
+/// After both have caught up, the notebook is back on both with these notes.
+fn assert_notebook_kept(
+    first: &mut Pc<HttpApi>,
+    second: &mut Pc<HttpApi>,
+    book: uuid::Uuid,
+    expected: &[&str],
+) {
+    for _ in 0..2 {
+        second.sync().unwrap();
+        first.sync().unwrap();
+    }
+    for pc in [first, second] {
+        assert!(pc.store.notebooks().unwrap().iter().any(|n| n.id == book));
+        let notes = pc.store.notes(book).unwrap();
+        let mut titles: Vec<_> = notes.iter().map(|n| n.title.as_str()).collect();
+        titles.sort();
+        assert_eq!(titles, expected);
+    }
+}
+
+#[test]
+fn a_note_added_before_the_notebook_delete_arrives_keeps_the_notebook() {
+    let (_runtime, app) = start();
+    let (mut first, mut second, book, _) = shared_notebook(&app);
+    let added = second.store.create_note(book).unwrap().id;
+    second.store.update_note(added, "nueva", "").unwrap();
+    second.sync().unwrap();
+
+    first.store.delete_notebook(book).unwrap();
+    first.sync().unwrap();
+
+    assert_notebook_kept(&mut first, &mut second, book, &["nueva"]);
+}
+
+#[test]
+fn a_note_edited_after_its_notebook_was_deleted_brings_the_notebook_back() {
+    let (_runtime, app) = start();
+    let (mut first, mut second, book, note) = shared_notebook(&app);
+    first.store.delete_notebook(book).unwrap();
+    first.sync().unwrap();
+
+    second.store.update_note(note, "editada", "").unwrap();
+    second.sync().unwrap();
+
+    assert_notebook_kept(&mut first, &mut second, book, &["editada"]);
+}
+
+#[test]
+fn a_note_edited_before_the_notebook_delete_arrives_keeps_the_notebook() {
+    let (_runtime, app) = start();
+    let (mut first, mut second, book, note) = shared_notebook(&app);
+    second.store.update_note(note, "editada", "").unwrap();
+    second.sync().unwrap();
+
+    first.store.delete_notebook(book).unwrap();
+    first.sync().unwrap();
+
+    assert_notebook_kept(&mut first, &mut second, book, &["editada"]);
+}
+
+#[test]
+fn a_round_reports_the_notebooks_it_brought_back() {
+    let (_runtime, app) = start();
+    let (mut first, mut second, book, note) = shared_notebook(&app);
+    first.store.delete_notebook(book).unwrap();
+    first.sync().unwrap();
+
+    second.store.update_note(note, "editada", "").unwrap();
+    let summary = second.sync().unwrap();
+
+    assert_eq!(summary.restored, 1);
+}
+
+#[test]
+fn a_new_sign_in_can_still_delete_a_notebook_it_brought_back() {
+    let (_runtime, app) = start();
+    let (mut first, mut second, book, note) = shared_notebook(&app);
+    first.store.delete_notebook(book).unwrap();
+    first.sync().unwrap();
+    second.store.update_note(note, "editada", "").unwrap();
+    assert_eq!(second.sync().unwrap().restored, 1);
+
+    second
+        .engine
+        .login(
+            &second.store,
+            &LoginRequest {
+                email: EMAIL.into(),
+                password: PASSWORD.into(),
+                device_name: "dos".into(),
+            },
+        )
+        .unwrap();
+    second.store.delete_notebook(book).unwrap();
+    second.sync().unwrap();
+    first.sync().unwrap();
+
+    for pc in [first, second] {
+        assert!(!pc.store.notebooks().unwrap().iter().any(|n| n.id == book));
+    }
+}
+
+#[test]
+fn a_new_sign_in_after_a_first_sync_keeps_its_own_edit() {
+    let (_runtime, app) = start();
+    let mut first = Pc::sign_in(&app, "uno");
+    let inbox = first.store.notebooks().unwrap()[0].id;
+    let note = first.store.create_note(inbox).unwrap().id;
+    first.store.update_note(note, "original", "").unwrap();
+    first.sync().unwrap();
+
+    let mut second = Pc::sign_in(&app, "dos");
+    let path = second._dir.path().join("eninotes.db");
+    let once = Arc::new(AtomicBool::new(false));
+    // Typed as soon as the first download shows the note, so that the same
+    // round sends it.
+    second.engine.on_page(move |page| {
+        if page.first && !once.swap(true, Ordering::SeqCst) {
+            let other = Store::open(&path).unwrap();
+            other.update_note(note, "de dos", "").unwrap();
+        }
+    });
+    second.sync().unwrap();
+    second
+        .engine
+        .login(
+            &second.store,
+            &LoginRequest {
+                email: EMAIL.into(),
+                password: PASSWORD.into(),
+                device_name: "dos".into(),
+            },
+        )
+        .unwrap();
+    second.store.update_note(note, "otra vez", "").unwrap();
+    second.sync().unwrap();
+
+    let mut third = Pc::sign_in(&app, "tres");
+    third.sync().unwrap();
+    assert_eq!(third.titles(), ["otra vez"]);
+}
+
+#[test]
+fn each_page_of_a_download_is_reported() {
+    let (_runtime, app) = start();
+    let mut first = Pc::sign_in(&app, "uno");
+    let inbox = first.store.notebooks().unwrap()[0].id;
+    let notes: Vec<_> = (0..650)
+        .map(|i| (format!("nota {i:03}"), String::new()))
+        .collect();
+    first.store.create_notes(inbox, notes).unwrap();
+    first.sync().unwrap();
+    let mut second = Pc::sign_in(&app, "dos");
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let record = heard.clone();
+    second
+        .engine
+        .on_page(move |page| record.lock().unwrap().push(page));
+
+    second.sync().unwrap();
+    second.sync().unwrap();
+
+    let heard = heard.lock().unwrap();
+    // The Inbox and the 650 notes, in two pages of the first download.
+    let first_download: Vec<_> = heard.iter().filter(|p| p.first).collect();
+    assert_eq!(first_download.len(), 2);
+    assert_eq!(first_download[0].received, 500);
+    assert_eq!(first_download[1].received, 651);
 }

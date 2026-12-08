@@ -157,7 +157,7 @@ impl UpdateService for LiveUpdates {
                     }
                 }
                 // Offline, or a server that is down: what was known stays.
-                Err(e) => eprintln!("cannot check for updates: {e}"),
+                Err(e) => tracing::error!("cannot check for updates: {e}"),
             }
             drop(inner);
             context.request_repaint();
@@ -189,7 +189,7 @@ impl UpdateService for LiveUpdates {
                     inner.state = UpdateState::ReadyToInstall;
                 }
                 Err(e) => {
-                    eprintln!("cannot download the update: {e}");
+                    tracing::error!("cannot download the update: {e}");
                     lock(&inner).state = UpdateState::Failed;
                 }
             }
@@ -212,7 +212,7 @@ impl UpdateService for LiveUpdates {
         };
         // On Windows this ends the process once the installer has started.
         if let Err(e) = update.install(bytes) {
-            eprintln!("cannot install the update: {e}");
+            tracing::error!("cannot install the update: {e}");
             lock(&self.inner).state = UpdateState::Failed;
             self.context.request_repaint();
         }

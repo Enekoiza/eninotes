@@ -54,6 +54,26 @@ pub fn file_name(title: &str) -> String {
     }
 }
 
+/// How es-ES orders text: accents only break ties, and "ñ" is a letter of its
+/// own between "n" and "o".
+fn spanish_key(text: &str) -> (Vec<(u32, u8)>, String) {
+    let lower = text.to_lowercase();
+    let letters = lower
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' => ('a', 0),
+            'é' | 'è' | 'ë' | 'ê' => ('e', 0),
+            'í' | 'ì' | 'ï' | 'î' => ('i', 0),
+            'ó' | 'ò' | 'ö' | 'ô' => ('o', 0),
+            'ú' | 'ù' | 'ü' | 'û' => ('u', 0),
+            'ñ' => ('n', 1),
+            other => (other, 0),
+        })
+        .map(|(letter, after)| (u32::from(letter), after))
+        .collect();
+    (letters, lower)
+}
+
 /// `CON`, `NUL`, `COM1`... name devices on Windows, whatever the extension.
 fn is_device(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
@@ -129,7 +149,7 @@ pub fn import(store: &Store, notebook: Uuid, folder: &Path) -> Result<ImportRepo
         }
     }
     // Each note goes on top, so the last name is added first.
-    files.sort_by_key(|path| path.to_string_lossy().to_lowercase());
+    files.sort_by_cached_key(|path| spanish_key(&path.to_string_lossy()));
     let mut skipped = Vec::new();
     // Read one at a time, as the notes are written.
     let notes = files.iter().rev().filter_map(|path| {

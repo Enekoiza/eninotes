@@ -287,3 +287,64 @@ fn the_highlight_stays_after_blinking() {
     assert!(highlighted(&ui, strings::SAVE));
     assert!(highlighted(&ui, strings::CANCEL));
 }
+
+/// The app starting again on the same notes, as after being killed.
+fn restart(ui: UiTest) -> UiTest {
+    let UiTest {
+        harness,
+        clock,
+        dir,
+    } = ui;
+    drop(harness);
+    start(TestStore::at(dir, clock))
+}
+
+#[test]
+fn a_capture_survives_the_app_dying() {
+    let mut ui = app();
+    press_hotkey(&mut ui);
+    ui.run();
+    type_into(&mut ui, strings::CAPTURE_BODY_FIELD, "a medias");
+
+    let ui = restart(ui);
+
+    ui.get_by_label(strings::CAPTURE_BODY_FIELD);
+    assert_eq!(
+        ui.state()
+            .store()
+            .setting("capture_body")
+            .unwrap()
+            .as_deref(),
+        Some("a medias")
+    );
+}
+
+#[test]
+fn a_saved_or_discarded_capture_does_not_come_back() {
+    for (modifiers, key) in [
+        (Modifiers::COMMAND, Key::Enter),
+        (Modifiers::NONE, Key::Escape),
+    ] {
+        let mut ui = app();
+        press_hotkey(&mut ui);
+        ui.run();
+        type_into(&mut ui, strings::CAPTURE_BODY_FIELD, "hecha");
+        ui.key_press_modifiers(modifiers, key);
+        ui.run();
+
+        let ui = restart(ui);
+
+        assert!(ui.query_by_label(strings::CAPTURE_BODY_FIELD).is_none());
+    }
+}
+
+#[test]
+fn a_capture_near_the_limit_says_so() {
+    let test = TestStore::new();
+    let long = "x".repeat(eninotes_core::note::WARN_BODY_BYTES);
+    test.store.set_setting("capture_body", &long).unwrap();
+
+    let ui = start(test);
+
+    ui.get_by_label(strings::BODY_NEAR_LIMIT);
+}

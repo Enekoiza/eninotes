@@ -1,9 +1,9 @@
 //! The cards of the current notebook, in a wrapped grid with drag and drop.
 
 use eframe::egui::{
-    self, Align2, Color32, DragAndDrop, EventFilter, FontId, Id, Key, LayerId, Modifiers, Order,
-    Painter, Pos2, Rect, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo,
-    style::ScrollAnimation, vec2,
+    self, Align2, Color32, DragAndDrop, FontId, Id, Key, LayerId, Modifiers, Order, Painter, Pos2,
+    Rect, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, style::ScrollAnimation,
+    vec2,
 };
 use eninotes_core::note::Note;
 use uuid::Uuid;
@@ -19,13 +19,6 @@ const SPACING: f32 = 12.0;
 const PADDING: f32 = 10.0;
 const ROUNDING: f32 = 8.0;
 const SMALL_TEXT: f32 = 11.0;
-
-const ARROWS: EventFilter = EventFilter {
-    tab: false,
-    horizontal_arrows: true,
-    vertical_arrows: true,
-    escape: false,
-};
 
 /// Something asked of a card, carried out once the grid is drawn.
 enum Command {
@@ -85,8 +78,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             response.request_focus();
         }
         if response.has_focus() {
-            // Keep the arrows for reordering instead of moving the focus.
-            ui.memory_mut(|m| m.set_focus_lock_filter(response.id, ARROWS));
             ui.input_mut(|i| {
                 if i.consume_key(Modifiers::ALT, Key::ArrowUp) {
                     command = Some(Command::Step(id, false));
@@ -100,9 +91,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         let pinned = note.pinned;
         let from_mcp = note.from_mcp;
-        response.context_menu(|ui| {
+        super::context_menu(&response, |ui, focus| {
             let pin = if pinned { strings::UNPIN } else { strings::PIN };
-            if ui.button(pin).clicked() {
+            let first = ui.button(pin);
+            if focus {
+                first.request_focus();
+            }
+            if first.clicked() {
                 command = Some(Command::Pin(id, !pinned));
             }
             if ui.button(strings::DUPLICATE).clicked() {
@@ -125,7 +120,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let selected = app.selected() == Some(id);
             let modified = strings::date_time(&note.updated_at, &app.time_zone);
             let (note, excerpt) = app.card(index);
-            let time = paint_card(ui, ui.painter(), rect, note, excerpt, &modified, selected);
+            // The card with the keyboard focus is outlined like the open one.
+            let outlined = selected || response.has_focus();
+            let time = paint_card(ui, ui.painter(), rect, note, excerpt, &modified, outlined);
             let time = ui.interact(time, Id::unique((id, "modified")), Sense::hover());
             time.widget_info(|| WidgetInfo::labeled(Role::Label, true, modified.as_str()));
             if pinned {
