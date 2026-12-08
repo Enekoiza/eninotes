@@ -188,6 +188,9 @@ impl Store {
             ))
             .execute(&mut *tx)
             .await?;
+            // What was purged from the trash and the server no longer has goes
+            // now, so that it keeps no notebook alive.
+            crate::trash::sweep(&mut tx).await?;
             // A notebook only known from its notes has no dates yet: it is
             // sent with the time it is sent.
             sqlx::query(concat!(
@@ -272,11 +275,14 @@ impl Store {
                     .execute(&mut *tx)
                     .await?;
                 // A notebook only known from its notes: forgotten when it holds
-                // none any more, otherwise sent with the time it is sent.
+                // none any more, counting none that was purged from the trash
+                // (those are swept below), otherwise sent with the time it is
+                // sent.
                 sqlx::query(
                     "DELETE FROM notebooks
                      WHERE created_at = ''
-                       AND NOT EXISTS (SELECT 1 FROM notes WHERE notebook_id = notebooks.id)
+                       AND NOT EXISTS (SELECT 1 FROM notes
+                                       WHERE notebook_id = notebooks.id AND purged = 0)
                        AND id NOT IN (SELECT entity_id FROM outbox WHERE entity = 'notebook')",
                 )
                 .execute(&mut *tx)

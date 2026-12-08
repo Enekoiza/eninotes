@@ -942,3 +942,87 @@ fn a_resync_forgets_what_was_purged_from_the_trash() {
     assert!(pending_of(&test, inside.id).is_none());
     assert!(pending_of(&test, book.id).is_none());
 }
+
+#[test]
+fn signing_in_to_another_account_forgets_a_pending_notebook_holding_only_purged_notes() {
+    let test = TestStore::new();
+    test.store
+        .begin_session("https://a.example", "a@x", "device-a")
+        .unwrap();
+    test.settle_all();
+    let stub = uuid::Uuid::now_v7();
+    let note = uuid::Uuid::now_v7();
+    pulled(&test, note, stub, "remota", 5);
+    test.store.delete_note(note).unwrap();
+    test.store.empty_trash().unwrap();
+
+    assert!(
+        test.store
+            .begin_session("https://a.example", "b@x", "device-b")
+            .unwrap()
+    );
+
+    assert!(test.store.notebooks().unwrap().iter().all(|n| n.id != stub));
+    assert!(pending_of(&test, stub).is_none());
+    assert!(test.store.note_rev(note).is_err());
+}
+
+#[test]
+fn a_resync_forgets_a_pending_notebook_holding_only_purged_notes() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    test.settle_all();
+    let stub = uuid::Uuid::now_v7();
+    let note = uuid::Uuid::now_v7();
+    pulled(&test, note, stub, "remota", 5);
+    test.store.delete_note(note).unwrap();
+    test.store.empty_trash().unwrap();
+
+    test.store.drop_unseen(&set(&[inbox]), &set(&[])).unwrap();
+
+    assert!(test.store.notebooks().unwrap().iter().all(|n| n.id != stub));
+    assert!(pending_of(&test, stub).is_none());
+    assert!(test.store.note_rev(note).is_err());
+}
+
+#[test]
+fn a_resync_forgets_a_notebook_the_server_purged_when_it_holds_only_purged_notes() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let book = test.store.create_notebook("libro").unwrap();
+    let note = test.store.create_note(book.id).unwrap();
+    test.settle_all();
+    test.store.delete_note(note.id).unwrap();
+    test.store.empty_trash().unwrap();
+
+    test.store.drop_unseen(&set(&[inbox]), &set(&[])).unwrap();
+
+    assert!(
+        test.store
+            .notebooks()
+            .unwrap()
+            .iter()
+            .all(|n| n.id != book.id)
+    );
+    assert!(pending_of(&test, book.id).is_none());
+    assert!(test.store.note_rev(note.id).is_err());
+    assert!(test.store.pending_changes(200).unwrap().is_empty());
+}
+
+#[test]
+fn a_resync_keeps_the_delete_of_a_purged_note_the_server_still_has() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    let book = test.store.create_notebook("libro").unwrap();
+    let note = test.store.create_note(book.id).unwrap();
+    test.settle_all();
+    test.store.delete_note(note.id).unwrap();
+    test.store.empty_trash().unwrap();
+
+    test.store
+        .drop_unseen(&set(&[inbox, book.id]), &set(&[note.id]))
+        .unwrap();
+
+    assert!(test.store.note_rev(note.id).is_ok_and(|rev| rev == Some(1)));
+    assert!(queued_delete(&test, note.id));
+}
