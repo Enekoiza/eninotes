@@ -140,7 +140,8 @@ impl Store {
     /// unless they hold changes that were never sent. The server purged
     /// those, so what is left of them is sent again as new, with the notebook
     /// that holds it. A notebook only known from its notes is sent with the
-    /// time it is sent as its dates. Ends the resync.
+    /// time it is sent as its dates. Ends the resync. What was purged from the
+    /// trash and the server no longer has is forgotten, not sent again.
     pub fn drop_unseen(
         &self,
         notebooks: &std::collections::HashSet<String>,
@@ -227,6 +228,7 @@ impl Store {
             )
             .execute(&mut *tx)
             .await?;
+            crate::trash::sweep(&mut tx).await?;
             sqlx::query("DROP TABLE seen").execute(&mut *tx).await?;
             sqlx::query("DELETE FROM sync_state WHERE key = 'resync_in_progress'")
                 .execute(&mut *tx)
@@ -245,7 +247,8 @@ impl Store {
     /// is queued as new. Returns whether that happened. Another address for
     /// the same account keeps everything. A notebook only known from its notes
     /// is sent with the time it is sent as its dates, or forgotten when it
-    /// holds no note.
+    /// holds no note. What was purged from the trash is forgotten rather than
+    /// sent to the new account.
     pub fn begin_session(&self, server_url: &str, account: &str, device_id: &str) -> Result<bool> {
         let account = account.trim().to_lowercase();
         let now = self.now();
@@ -307,6 +310,7 @@ impl Store {
                 .bind(&now)
                 .execute(&mut *tx)
                 .await?;
+                crate::trash::sweep(&mut tx).await?;
             }
             for (key, value) in [
                 ("server_url", server_url),

@@ -96,14 +96,14 @@ impl Store {
         self.run(async {
             let mut tx = self.write_tx().await?;
             let notebook: String = sqlx::query_scalar(
-                "UPDATE notes SET deleted_at = NULL
+                "UPDATE notes SET deleted_at = NULL, purged = 0
                  WHERE id = ? AND deleted_at IS NOT NULL RETURNING notebook_id",
             )
             .bind(id.to_string())
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(Error::NotFound)?;
-            sqlx::query("UPDATE notebooks SET deleted_at = NULL WHERE id = ?")
+            sqlx::query("UPDATE notebooks SET deleted_at = NULL, purged = 0 WHERE id = ?")
                 .bind(notebook)
                 .execute(&mut *tx)
                 .await?;
@@ -124,13 +124,14 @@ impl Store {
             .await?
             .ok_or(Error::NotFound)?;
             sqlx::query(
-                "UPDATE notes SET deleted_at = NULL WHERE notebook_id = ? AND deleted_at = ?",
+                "UPDATE notes SET deleted_at = NULL, purged = 0
+                 WHERE notebook_id = ? AND deleted_at = ?",
             )
             .bind(id.to_string())
             .bind(deleted_at)
             .execute(&mut *tx)
             .await?;
-            sqlx::query("UPDATE notebooks SET deleted_at = NULL WHERE id = ?")
+            sqlx::query("UPDATE notebooks SET deleted_at = NULL, purged = 0 WHERE id = ?")
                 .bind(id.to_string())
                 .execute(&mut *tx)
                 .await?;
@@ -170,22 +171,21 @@ impl Store {
 
 /// Hard-deletes the purged rows that have nothing left to send. A change still
 /// queued is kept only for a row the server has, or may have, received. A
-/// notebook stays while it holds a note that is not going with it.
+/// notebook stays while it holds any note, and a row brought back from the
+/// trash is never removed.
 pub(crate) async fn sweep(db: &mut SqliteConnection) -> Result<()> {
     sqlx::query(
-        "DELETE FROM notes WHERE purged = 1 AND NOT EXISTS (
+        "DELETE FROM notes WHERE purged = 1 AND deleted_at IS NOT NULL AND NOT EXISTS (
              SELECT 1 FROM outbox o WHERE o.entity = 'note' AND o.entity_id = notes.id
                  AND (notes.rev IS NOT NULL OR o.change_id IS NOT NULL))",
     )
     .execute(&mut *db)
     .await?;
     sqlx::query(
-        "DELETE FROM notebooks WHERE purged = 1 AND NOT EXISTS (
+        "DELETE FROM notebooks WHERE purged = 1 AND deleted_at IS NOT NULL AND NOT EXISTS (
              SELECT 1 FROM outbox o WHERE o.entity = 'notebook' AND o.entity_id = notebooks.id
                  AND (notebooks.rev IS NOT NULL OR o.change_id IS NOT NULL))
-         AND NOT EXISTS (
-             SELECT 1 FROM notes n WHERE n.notebook_id = notebooks.id
-                 AND (n.deleted_at IS NULL OR n.purged = 1))",
+         AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.notebook_id = notebooks.id)",
     )
     .execute(&mut *db)
     .await?;
