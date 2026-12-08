@@ -98,9 +98,15 @@ impl Store {
     /// does no harm. That holds only while the device id stays the same; a new
     /// sign-in gets a new one, which is why the engine pulls after every push
     /// that sends something. A round cut short between its push and its pull
-    /// can still leave an old revision behind. A row edited again while its
-    /// change was on the way stays queued, and a text that went out unchanged
-    /// is not queued again.
+    /// can still leave an old revision behind. So can a row edited again while
+    /// its change was on the way: it stays queued, and if the server already
+    /// had it, it stays queued from the revision seen before the push, even
+    /// after the pull. If this PC signs in again before sending it, the server
+    /// takes its earlier write for another device's and keeps a conflict copy
+    /// of an edited text. Raising that base to the pulled revision would hide a
+    /// real edit from another device, so closing the gap needs the server to
+    /// recognise the installation. A text that went out unchanged is not queued
+    /// again.
     pub fn settle_pushed(&self, settled: &[Settled]) -> Result<()> {
         self.run(async {
             let mut tx = self.write_tx().await?;
