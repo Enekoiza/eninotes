@@ -1,9 +1,9 @@
-//! Login is limited to 5 attempts, then one more every 12 seconds, per address (SRS 7.1).
+//! Login is limited to 5 attempts, then one more every minute, per address (SRS 7.1).
 //! Every address together is also limited, so many addresses (an IPv6 block, say)
 //! cannot add up to a brute force on the single account.
 //!
-//! The shared limit cannot be drained by one address, but four or more at full
-//! speed can, and then the owner gets 429 on new sign-ins until they stop.
+//! The shared limit cannot be drained by one address, but many at full speed
+//! can, and then the owner gets 429 on new sign-ins until they stop.
 //! Devices already signed in are not affected: refreshing has no limit. That is
 //! the price of capping the total attempts a day.
 //!
@@ -26,7 +26,7 @@ use tower_governor::{
 use crate::error::ApiError;
 
 const BURST: u32 = 5;
-const SECONDS_PER_ATTEMPT: u64 = 12;
+const SECONDS_PER_ATTEMPT: u64 = 60;
 // Refills faster than one address can use its own allowance (one every
 // SECONDS_PER_ATTEMPT), so a single address can never drain the shared one.
 const GLOBAL_BURST: u32 = 20;
