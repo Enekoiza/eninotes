@@ -1,0 +1,4 @@
+# The Visual C++ runtime is linked into the programs: a clean Windows does not
+# have it and the installer does not carry it.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

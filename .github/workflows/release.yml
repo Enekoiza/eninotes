@@ -49,6 +49,10 @@ jobs:
           CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
         run: cargo packager --release
 
+      - name: The programs run on a clean Windows
+        shell: pwsh
+        run: ./packaging/check-runtime.ps1
+
       - name: Write the update manifest
         shell: pwsh
         run: |
