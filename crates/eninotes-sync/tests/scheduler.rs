@@ -4,8 +4,9 @@
 
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
+        mpsc,
     },
     thread::sleep,
     time::{Duration, Instant},
@@ -42,6 +43,28 @@ fn counting() -> (
     let seen = runs.clone();
     (runs, move || {
         seen.fetch_add(1, Ordering::SeqCst);
+        Ok(Summary::default())
+    })
+}
+
+/// When each finished round started and ended.
+type Rounds = Arc<Mutex<Vec<(Instant, Instant)>>>;
+
+/// Rounds that note their times; `hold` gets the number of the round, from 0,
+/// and can keep it running.
+fn timed(
+    mut hold: impl FnMut(usize) + Send + 'static,
+) -> (
+    Rounds,
+    impl FnMut() -> Result<Summary, Error> + Send + 'static,
+) {
+    let rounds = Rounds::default();
+    let seen = rounds.clone();
+    (rounds, move || {
+        let start = Instant::now();
+        let number = seen.lock().unwrap().len();
+        hold(number);
+        seen.lock().unwrap().push((start, Instant::now()));
         Ok(Summary::default())
     })
 }
@@ -270,19 +293,41 @@ fn focus_syncs_at_once_when_the_last_round_is_old() {
 
 #[test]
 fn focus_right_after_a_round_waits_for_the_gap() {
-    let (runs, run) = counting();
+    let (rounds, run) = timed(|_| {});
     let scheduler = Scheduler::spawn(only_on_demand(), run, |_, _| {});
-    wait_for("the first sync", || scheduler.status() == Status::Synced);
+    wait_for("the first sync", || rounds.lock().unwrap().len() == 1);
 
     scheduler.focused();
-    sleep(FOCUS_GAP / 3);
 
-    assert_eq!(
-        runs.load(Ordering::SeqCst),
-        1,
+    wait_for("the postponed sync", || rounds.lock().unwrap().len() == 2);
+    let rounds = rounds.lock().unwrap();
+    assert!(
+        rounds[1].0 >= rounds[0].1 + FOCUS_GAP,
         "too soon after the last one"
     );
-    wait_for("the postponed sync", || runs.load(Ordering::SeqCst) == 2);
+}
+
+#[test]
+fn focus_during_a_round_brings_one_the_gap_after_it_ends() {
+    let (started_tx, started) = mpsc::channel();
+    let (release, gate) = mpsc::channel::<()>();
+    let (rounds, run) = timed(move |number| {
+        if number == 1 {
+            started_tx.send(()).ok();
+            gate.recv().ok();
+        }
+    });
+    let scheduler = Scheduler::spawn(only_on_demand(), run, |_, _| {});
+    wait_for("the first sync", || rounds.lock().unwrap().len() == 1);
+    scheduler.sync_now();
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    scheduler.focused();
+    release.send(()).unwrap();
+
+    wait_for("the postponed sync", || rounds.lock().unwrap().len() == 3);
+    let rounds = rounds.lock().unwrap();
+    assert!(rounds[2].0 >= rounds[1].1 + FOCUS_GAP);
 }
 
 #[test]
@@ -343,7 +388,36 @@ fn flush_runs_a_round_before_returning() {
 }
 
 #[test]
-fn flush_gives_up_when_the_round_takes_too_long() {
+fn flush_behind_a_running_round_waits_for_a_round_of_its_own() {
+    let (started_tx, started) = mpsc::channel();
+    let (release, gate) = mpsc::channel::<()>();
+    let (rounds, run) = timed(move |number| {
+        if number == 0 {
+            started_tx.send(()).ok();
+            gate.recv().ok();
+        }
+    });
+    let scheduler = Scheduler::spawn(only_on_demand(), run, |_, _| {});
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let helper = std::thread::spawn(move || {
+        sleep(Duration::from_millis(100));
+        release.send(()).ok();
+    });
+    let called = Instant::now();
+
+    scheduler.flush(Duration::from_secs(5));
+
+    assert_eq!(
+        rounds.lock().unwrap().len(),
+        2,
+        "the flush had a round of its own"
+    );
+    assert!(called.elapsed() < Duration::from_secs(4));
+    helper.join().unwrap();
+}
+
+#[test]
+fn flush_gives_up_when_a_running_round_takes_too_long() {
     let scheduler = Scheduler::spawn(
         only_on_demand(),
         || {
@@ -352,6 +426,29 @@ fn flush_gives_up_when_the_round_takes_too_long() {
         },
         |_, _| {},
     );
+    let started = Instant::now();
+
+    scheduler.flush(Duration::from_millis(100));
+
+    assert!(started.elapsed() >= Duration::from_millis(100));
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn flush_gives_up_when_its_own_round_takes_too_long() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let seen = runs.clone();
+    let scheduler = Scheduler::spawn(
+        only_on_demand(),
+        move || {
+            if seen.fetch_add(1, Ordering::SeqCst) > 0 {
+                sleep(Duration::from_secs(2));
+            }
+            Ok(Summary::default())
+        },
+        |_, _| {},
+    );
+    wait_for("the first sync", || scheduler.status() == Status::Synced);
     let started = Instant::now();
 
     scheduler.flush(Duration::from_millis(100));

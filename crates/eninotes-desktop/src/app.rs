@@ -315,12 +315,17 @@ impl App {
         self.send_queued();
     }
 
-    fn send_queued(&mut self) {
+    /// Whether closing has something to send: signed in, with changes queued.
+    fn has_queued(&mut self) -> bool {
         if !self.sync.as_ref().is_some_and(|sync| sync.is_signed_in()) {
-            return;
+            return false;
         }
         let queued = self.store.pending_changes(1);
-        if self.report(queued).is_some_and(|q| !q.is_empty())
+        self.report(queued).is_some_and(|q| !q.is_empty())
+    }
+
+    fn send_queued(&mut self) {
+        if self.has_queued()
             && let Some(sync) = &self.sync
         {
             sync.flush(CLOSE_WAIT);
@@ -358,7 +363,8 @@ impl App {
         }
     }
 
-    /// Keeps the window open while closing would lose text.
+    /// Keeps the window open while closing would lose text; otherwise hides it
+    /// at once if closing will wait for the sync.
     pub(crate) fn guard_close(&mut self, ctx: &Context) {
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
@@ -367,6 +373,11 @@ impl App {
         // Closing anyway gives up the note's text, not a capture typed since.
         let saved = self.close_anyway || self.flush();
         if saved && !capturing {
+            // `on_exit` waits for the sync to send what is queued; the window goes
+            // first so that it does not hang on screen meanwhile.
+            if self.has_queued() {
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            }
             return;
         }
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
