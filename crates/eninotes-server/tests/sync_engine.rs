@@ -12,7 +12,9 @@ use std::{
 };
 
 use common::{EMAIL, PASSWORD, TestApp};
-use eninotes_proto::{Group, LoginRequest, PullResponse, PushRequest, PushResponse, TokenResponse};
+use eninotes_proto::{
+    Group, LoginRequest, NotebookRow, PullResponse, PushRequest, PushResponse, TokenResponse,
+};
 use eninotes_store::Store;
 use eninotes_sync::{
     Api, CredentialStore, Engine, Error, Failure, Handover, HttpApi, MemoryCredentials, Result,
@@ -523,6 +525,138 @@ fn engine_for<A: Api>(api: A) -> Engine<A, MemoryCredentials> {
     let credentials = MemoryCredentials::default();
     credentials.save("stored").unwrap();
     Engine::new(api, credentials)
+}
+
+/// Answers pulls from a script, then with nothing new; applies every push, or
+/// fails them all.
+struct ScriptedRound {
+    pulls: RefCell<Vec<PullResponse>>,
+    push_fails: bool,
+    next_rev: Cell<i64>,
+}
+
+impl Api for ScriptedRound {
+    fn login(&self, _: &LoginRequest) -> Result<TokenResponse> {
+        unreachable!("no login in this test")
+    }
+    fn refresh(&self, _: &str) -> Result<TokenResponse> {
+        Ok(tokens("device"))
+    }
+    fn push(&self, _: &str, request: &PushRequest) -> Result<PushResponse> {
+        if self.push_fails {
+            return Err(Error::Offline("timed out".into()));
+        }
+        let results = request
+            .changes
+            .iter()
+            .map(|change| {
+                let rev = self.next_rev.get();
+                self.next_rev.set(rev + 1);
+                eninotes_proto::ChangeResult {
+                    change_id: change.change_id.clone(),
+                    outcome: eninotes_proto::Outcome::Applied,
+                    rev,
+                }
+            })
+            .collect();
+        Ok(PushResponse { results })
+    }
+    fn pull(&self, _: &str, since: i64, _: u32, _: bool) -> Result<PullResponse> {
+        let mut pulls = self.pulls.borrow_mut();
+        if pulls.is_empty() {
+            return Ok(page(since, false));
+        }
+        Ok(pulls.remove(0))
+    }
+}
+
+fn deleted_notebook(id: uuid::Uuid, rev: i64) -> NotebookRow {
+    let when = "2026-12-05T11:00:00.000Z";
+    NotebookRow {
+        id: id.to_string(),
+        name: "libro".into(),
+        position: "80".into(),
+        color: None,
+        is_default: false,
+        created_at: when.into(),
+        updated_at: when.into(),
+        deleted_at: Some(when.into()),
+        rev,
+    }
+}
+
+/// A store with two notebooks of one note each, nothing queued, that has pulled
+/// before.
+fn store_with_two_notebooks() -> (TempDir, Store, [uuid::Uuid; 2]) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("eninotes.db")).unwrap();
+    let books = ["A", "B"].map(|name| {
+        let book = store.create_notebook(name).unwrap().id;
+        store.create_note_with(book, "dentro", "").unwrap();
+        book
+    });
+    let settled: Vec<_> = store
+        .pending_changes(200)
+        .unwrap()
+        .iter()
+        .map(|c| eninotes_store::Settled {
+            change_id: c.change_id.clone(),
+            entity: c.entity,
+            id: c.id.clone(),
+            rev: Some(1),
+            content: None,
+        })
+        .collect();
+    store.settle_pushed(&settled).unwrap();
+    store.set_sync_value("last_pulled_rev", "5").unwrap();
+    (dir, store, books)
+}
+
+#[test]
+fn a_delete_brought_by_the_pull_after_a_restore_is_restored_too() {
+    let (_dir, store, [a, b]) = store_with_two_notebooks();
+    let mut engine = engine_for(ScriptedRound {
+        pulls: RefCell::new(vec![
+            PullResponse {
+                notebooks: vec![deleted_notebook(a, 6)],
+                ..page(6, false)
+            },
+            PullResponse {
+                notebooks: vec![deleted_notebook(b, 8)],
+                ..page(8, false)
+            },
+        ]),
+        push_fails: false,
+        next_rev: Cell::new(10),
+    });
+
+    let summary = engine.sync_once(&store).unwrap();
+
+    let books: Vec<_> = store.notebooks().unwrap().iter().map(|n| n.id).collect();
+    assert!(books.contains(&a));
+    assert!(books.contains(&b));
+    assert_eq!(summary.restored, 2);
+}
+
+#[test]
+fn a_restore_is_reported_even_if_the_round_then_fails() {
+    let (_dir, store, [a, _]) = store_with_two_notebooks();
+    let mut engine = engine_for(ScriptedRound {
+        pulls: RefCell::new(vec![PullResponse {
+            notebooks: vec![deleted_notebook(a, 6)],
+            ..page(6, false)
+        }]),
+        push_fails: true,
+        next_rev: Cell::new(10),
+    });
+    let heard = Arc::new(Mutex::new(0));
+    let record = heard.clone();
+    engine.on_restore(move |restored| *record.lock().unwrap() += restored);
+
+    assert!(matches!(engine.sync_once(&store), Err(Error::Offline(_))));
+
+    assert_eq!(*heard.lock().unwrap(), 1);
+    assert!(store.notebooks().unwrap().iter().any(|n| n.id == a));
 }
 
 #[test]
@@ -1276,6 +1410,46 @@ fn a_new_sign_in_can_still_delete_a_notebook_it_brought_back() {
     for pc in [first, second] {
         assert!(!pc.store.notebooks().unwrap().iter().any(|n| n.id == book));
     }
+}
+
+#[test]
+fn a_new_sign_in_after_a_first_sync_keeps_its_own_edit() {
+    let (_runtime, app) = start();
+    let mut first = Pc::sign_in(&app, "uno");
+    let inbox = first.store.notebooks().unwrap()[0].id;
+    let note = first.store.create_note(inbox).unwrap().id;
+    first.store.update_note(note, "original", "").unwrap();
+    first.sync().unwrap();
+
+    let mut second = Pc::sign_in(&app, "dos");
+    let path = second._dir.path().join("eninotes.db");
+    let once = Arc::new(AtomicBool::new(false));
+    // Typed as soon as the first download shows the note, so that the same
+    // round sends it.
+    second.engine.on_page(move |page| {
+        if page.first && !once.swap(true, Ordering::SeqCst) {
+            let other = Store::open(&path).unwrap();
+            other.update_note(note, "de dos", "").unwrap();
+        }
+    });
+    second.sync().unwrap();
+    second
+        .engine
+        .login(
+            &second.store,
+            &LoginRequest {
+                email: EMAIL.into(),
+                password: PASSWORD.into(),
+                device_name: "dos".into(),
+            },
+        )
+        .unwrap();
+    second.store.update_note(note, "otra vez", "").unwrap();
+    second.sync().unwrap();
+
+    let mut third = Pc::sign_in(&app, "tres");
+    third.sync().unwrap();
+    assert_eq!(third.titles(), ["otra vez"]);
 }
 
 #[test]

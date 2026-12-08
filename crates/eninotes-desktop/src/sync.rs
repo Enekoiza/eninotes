@@ -254,6 +254,12 @@ impl LiveSync {
             }
             context.request_repaint();
         });
+        // A notebook brought back is in the store before the round sends it.
+        let (restored, repaint) = (self.updates.clone(), self.context.clone());
+        engine.on_restore(move |_| {
+            restored.store(true, Ordering::SeqCst);
+            repaint.request_repaint();
+        });
         let downloading = self.downloading.clone();
         let starting = self.context.clone();
         let path = self.path.clone();
@@ -287,13 +293,18 @@ impl LiveSync {
             },
             move |_: &Status, summary: Option<Summary>| {
                 *downloading.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                if summary.is_some_and(|s| s.pulled > 0 || s.restored > 0) {
+                if brings_updates(summary) {
                     updates.store(true, Ordering::SeqCst);
                 }
                 context.request_repaint();
             },
         ));
     }
+}
+
+/// Whether a round that ended with `summary` changed what the app shows.
+fn brings_updates(summary: Option<Summary>) -> bool {
+    summary.is_some_and(|s| s.pulled > 0 || s.restored > 0)
 }
 
 /// Does what was asked and reads how the integration stands afterwards.
@@ -513,5 +524,29 @@ impl SyncService for LiveSync {
 
     fn poll_manage(&mut self) -> Option<Result<McpReply, McpError>> {
         answer(&mut self.managing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_round_updates_the_screen_only_when_it_brought_something() {
+        assert!(!brings_updates(None));
+        assert!(!brings_updates(Some(Summary::default())));
+        assert!(!brings_updates(Some(Summary {
+            pushed: 3,
+            resynced: true,
+            ..Summary::default()
+        })));
+        assert!(brings_updates(Some(Summary {
+            pulled: 1,
+            ..Summary::default()
+        })));
+        assert!(brings_updates(Some(Summary {
+            restored: 1,
+            ..Summary::default()
+        })));
     }
 }

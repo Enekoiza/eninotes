@@ -29,7 +29,8 @@ pub struct Summary {
     pub pulled: usize,
     /// Whether everything was fetched again after a `Gone`.
     pub resynced: bool,
-    /// Deleted notebooks brought back because they still hold a live note.
+    /// Deleted notebooks brought back because they still hold a live note,
+    /// counted each time one comes back.
     pub restored: usize,
 }
 
@@ -64,6 +65,7 @@ pub struct Engine<A, C> {
     credentials: C,
     access: Option<Access>,
     on_page: Option<Box<dyn Fn(Page) + Send>>,
+    on_restore: Option<Box<dyn Fn(usize) + Send>>,
 }
 
 impl<A: Api, C: CredentialStore> Engine<A, C> {
@@ -73,12 +75,19 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
             credentials,
             access: None,
             on_page: None,
+            on_restore: None,
         }
     }
 
     /// `hear` is told of each page as soon as it is in the store.
     pub fn on_page(&mut self, hear: impl Fn(Page) + Send + 'static) {
         self.on_page = Some(Box::new(hear));
+    }
+
+    /// `hear` is told how many deleted notebooks were brought back as soon as
+    /// that is in the store, also if the rest of the round then fails.
+    pub fn on_restore(&mut self, hear: impl Fn(usize) + Send + 'static) {
+        self.on_restore = Some(Box::new(hear));
     }
 
     pub fn credentials(&self) -> &C {
@@ -122,7 +131,9 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
     /// pulled fetches first, so that it takes the server's Inbox before it
     /// could send its own. A refused change stays queued; the others and the
     /// pull still go, then the refusal is returned with what the round did.
-    /// Every push that sends something is followed by a pull.
+    /// Every push that sends something is followed by a pull. After the last
+    /// pull, deleted notebooks that still hold a live note are brought back and
+    /// sent; once more if the pull after that brings another such delete.
     pub fn sync_once(&mut self, store: &Store) -> Result<Summary> {
         let mut summary = Summary::default();
         let first_time = store.sync_value("last_pulled_rev")?.is_none();
@@ -134,9 +145,17 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
             self.pull(store, &mut summary)?;
             refused
         };
-        let restored = store.restore_notebooks_in_use()?;
-        summary.restored = restored as usize;
-        if restored > 0 {
+        // The pull that follows a restore can bring the delete of another notebook
+        // that still holds a live note: one more pass, after that last pull, at most.
+        for _ in 0..2 {
+            let restored = store.restore_notebooks_in_use()?;
+            if restored == 0 {
+                break;
+            }
+            summary.restored += restored as usize;
+            if let Some(hear) = &self.on_restore {
+                hear(restored as usize);
+            }
             let again = self.push_then_pull(store, &mut summary)?;
             refused = refused.or(again);
         }

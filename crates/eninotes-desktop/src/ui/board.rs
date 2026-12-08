@@ -1,9 +1,9 @@
 //! The cards of the current notebook, in a wrapped grid with drag and drop.
 
 use eframe::egui::{
-    self, Align2, Color32, DragAndDrop, EventFilter, FontId, Id, Key, LayerId, Modifiers, Order,
-    Painter, Pos2, Rect, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo,
-    style::ScrollAnimation, vec2,
+    self, Align2, Color32, DragAndDrop, FontId, Id, Key, LayerId, Modifiers, Order, Painter, Pos2,
+    Rect, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, style::ScrollAnimation,
+    vec2,
 };
 use eninotes_core::note::Note;
 use uuid::Uuid;
@@ -19,13 +19,6 @@ const SPACING: f32 = 12.0;
 const PADDING: f32 = 10.0;
 const ROUNDING: f32 = 8.0;
 const SMALL_TEXT: f32 = 11.0;
-
-pub(super) const ARROWS: EventFilter = EventFilter {
-    tab: false,
-    horizontal_arrows: true,
-    vertical_arrows: true,
-    escape: false,
-};
 
 /// Something asked of a card, carried out once the grid is drawn.
 enum Command {
@@ -85,8 +78,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             response.request_focus();
         }
         if response.has_focus() {
-            // Keep the arrows for reordering instead of moving the focus.
-            ui.memory_mut(|m| m.set_focus_lock_filter(response.id, ARROWS));
             ui.input_mut(|i| {
                 if i.consume_key(Modifiers::ALT, Key::ArrowUp) {
                     command = Some(Command::Step(id, false));

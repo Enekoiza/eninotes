@@ -191,6 +191,34 @@ fn focus(ui: &mut UiTest, label: &str) {
 }
 
 #[test]
+fn plain_arrows_move_the_focus_between_cards() {
+    let mut ui = with_notes(2);
+    let one = ui.get_by_label("Nota 1").rect();
+    let two = ui.get_by_label("Nota 2").rect();
+    assert!(two.left() > one.right() && two.top() == one.top());
+    focus(&mut ui, "Nota 1");
+
+    press(&mut ui, Modifiers::NONE, Key::ArrowRight);
+    assert!(ui.get_by_label("Nota 2").is_focused());
+    press(&mut ui, Modifiers::NONE, Key::ArrowLeft);
+    assert!(ui.get_by_label("Nota 1").is_focused());
+    assert_eq!(titles(&ui), ["Nota 1", "Nota 2"]);
+}
+
+#[test]
+fn alt_arrows_keep_the_focus_on_the_moved_card() {
+    let mut ui = with_notes(4);
+    focus(&mut ui, "Nota 3");
+
+    press(&mut ui, Modifiers::ALT, Key::ArrowUp);
+    assert_eq!(titles(&ui), ["Nota 1", "Nota 3", "Nota 2", "Nota 4"]);
+    assert!(ui.get_by_label("Nota 3").is_focused());
+    press(&mut ui, Modifiers::ALT, Key::ArrowDown);
+    assert_eq!(titles(&ui), ["Nota 1", "Nota 2", "Nota 3", "Nota 4"]);
+    assert!(ui.get_by_label("Nota 3").is_focused());
+}
+
+#[test]
 fn shift_f10_opens_the_card_menu_ready_to_use() {
     let mut ui = with_notes(3);
     focus(&mut ui, "Nota 2");
