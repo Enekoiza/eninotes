@@ -8,6 +8,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
+    time::Duration,
 };
 
 use eframe::egui::Context;
@@ -88,6 +89,10 @@ pub trait SyncService {
     fn sync_now(&self);
     /// Something changed here; a round follows once the user pauses (FR-SY-02).
     fn local_change(&self);
+    /// The window has the focus again: what changed elsewhere is worth asking for.
+    fn window_focused(&self) {}
+    /// Sends what is queued before the app ends, waiting no longer than `wait`.
+    fn flush(&self, _wait: Duration) {}
     /// Starts signing in without waiting for the server; `poll_sign_in` says
     /// how it went.
     fn sign_in(&mut self, request: &SignIn);
@@ -397,6 +402,18 @@ impl SyncService for LiveSync {
     fn local_change(&self) {
         if let Some(scheduler) = &self.scheduler {
             scheduler.local_change();
+        }
+    }
+
+    fn window_focused(&self) {
+        if let Some(scheduler) = &self.scheduler {
+            scheduler.focused();
+        }
+    }
+
+    fn flush(&self, wait: Duration) {
+        if let Some(scheduler) = &self.scheduler {
+            scheduler.flush(wait);
         }
     }
 
