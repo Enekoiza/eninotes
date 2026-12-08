@@ -20,7 +20,10 @@ pub fn status_bar(app: &mut App, ui: &mut Ui) {
             }
             let text = match &status {
                 Status::Synced => strings::SYNC_SYNCED.to_owned(),
-                Status::Syncing => strings::SYNC_SYNCING.to_owned(),
+                Status::Syncing => match app.sync.as_ref().and_then(|sync| sync.downloading()) {
+                    Some(received) => strings::downloading(received),
+                    None => strings::SYNC_SYNCING.to_owned(),
+                },
                 Status::Offline => strings::SYNC_OFFLINE.to_owned(),
                 Status::SignedOut => strings::SYNC_SIGNED_OUT.to_owned(),
                 Status::Error(failure) => strings::sync_error(*failure),
@@ -39,6 +42,9 @@ pub fn status_bar(app: &mut App, ui: &mut Ui) {
             }
             if status == Status::SignedOut && ui.button(strings::SIGN_IN).clicked() {
                 app.dialog = Some(Dialog::sign_in());
+            }
+            if status != Status::SignedOut && ui.button(strings::DEVICES).clicked() {
+                app.show_devices();
             }
             if ui.button(strings::SIGN_OUT).clicked() {
                 app.sign_out();

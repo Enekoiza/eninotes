@@ -1,6 +1,7 @@
 pub mod app;
 pub mod drop_target;
 mod hotkey;
+pub mod logging;
 mod mcp;
 pub use eninotes_store as store;
 pub mod strings;

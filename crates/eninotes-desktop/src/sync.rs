@@ -11,7 +11,7 @@ use std::{
 };
 
 use eframe::egui::Context;
-use eninotes_proto::{LoginRequest, McpActivity, McpSettings, McpStatus};
+use eninotes_proto::{DeviceInfo, LoginRequest, McpActivity, McpSettings, McpStatus};
 use eninotes_store::Store;
 #[cfg(windows)]
 use eninotes_sync::WindowsCredentials;
@@ -67,6 +67,13 @@ pub struct McpReply {
     pub activity: Vec<McpActivity>,
 }
 
+/// What the list of devices asks of the server (FR-SY-07).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeviceRequest {
+    Load,
+    Revoke(String),
+}
+
 #[derive(Debug)]
 pub enum McpError {
     SignedOut,
@@ -90,6 +97,10 @@ pub trait SyncService {
     /// Whether a round brought changes since the last call: the app reads
     /// them again.
     fn take_updates(&self) -> bool;
+    /// While the first download runs, how many items have arrived.
+    fn downloading(&self) -> Option<usize> {
+        None
+    }
     /// The server this PC is signed in to.
     fn server_url(&self) -> Option<String> {
         None
@@ -98,6 +109,12 @@ pub trait SyncService {
     /// server; `poll_manage` says how it went.
     fn manage(&mut self, _request: McpRequest) {}
     fn poll_manage(&mut self) -> Option<Result<McpReply, McpError>> {
+        None
+    }
+    /// Starts a request about the devices; `poll_devices` brings the list as
+    /// it stands afterwards.
+    fn devices(&mut self, _request: DeviceRequest) {}
+    fn poll_devices(&mut self) -> Option<Result<Vec<DeviceInfo>, McpError>> {
         None
     }
 }
@@ -126,6 +143,7 @@ pub struct LiveSync {
     path: PathBuf,
     context: Context,
     updates: Arc<AtomicBool>,
+    downloading: Arc<Mutex<Option<usize>>>,
     scheduler: Option<Scheduler<SessionEngine>>,
     /// The server of the running session.
     url: Option<String>,
@@ -137,6 +155,8 @@ pub struct LiveSync {
     ready: Option<Result<(), SignInError>>,
     /// Where the answer to the last request about MCP will arrive.
     managing: Option<Receiver<Result<McpReply, McpError>>>,
+    /// Where the answer to the last request about the devices will arrive.
+    listing: Option<Receiver<Result<Vec<DeviceInfo>, McpError>>>,
 }
 
 impl LiveSync {
@@ -146,6 +166,7 @@ impl LiveSync {
             path,
             context,
             updates: Arc::default(),
+            downloading: Arc::default(),
             scheduler: None,
             url: None,
             sessions: Sessions::default(),
@@ -153,6 +174,7 @@ impl LiveSync {
             attempt: None,
             ready: None,
             managing: None,
+            listing: None,
         };
         live.resume_saved();
         live
@@ -186,7 +208,54 @@ impl LiveSync {
         }
     }
 
-    fn start_scheduler(&mut self, engine: SessionEngine, session: u64) {
+    /// Runs a request on the sync thread, which owns the tokens: two users of
+    /// one refresh token would spend it twice.
+    fn ask<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&mut SessionEngine) -> eninotes_sync::Result<T> + Send + 'static,
+    ) -> Receiver<Result<T, McpError>> {
+        let (send, answer) = mpsc::channel();
+        let Some(scheduler) = &self.scheduler else {
+            send.send(Err(McpError::SignedOut)).ok();
+            return answer;
+        };
+        let (sessions, rounds, context) = (
+            self.sessions.clone(),
+            self.rounds.clone(),
+            self.context.clone(),
+        );
+        let session = sessions.current();
+        scheduler.run(move |engine| {
+            let _turn = rounds.lock().unwrap_or_else(PoisonError::into_inner);
+            let result = if sessions.is_current(session) {
+                call(engine).map_err(mcp_error)
+            } else {
+                Err(McpError::SignedOut)
+            };
+            send.send(result).ok();
+            context.request_repaint();
+        });
+        answer
+    }
+
+    fn start_scheduler(&mut self, mut engine: SessionEngine, session: u64) {
+        // Each page is shown as it arrives, also if the round fails later.
+        let (updates, downloading, context) = (
+            self.updates.clone(),
+            self.downloading.clone(),
+            self.context.clone(),
+        );
+        engine.on_page(move |page| {
+            if page.received > 0 {
+                updates.store(true, Ordering::SeqCst);
+            }
+            if page.first {
+                *downloading.lock().unwrap_or_else(PoisonError::into_inner) = Some(page.received);
+            }
+            context.request_repaint();
+        });
+        let downloading = self.downloading.clone();
+        let starting = self.context.clone();
         let path = self.path.clone();
         let updates = self.updates.clone();
         let context = self.context.clone();
@@ -197,6 +266,8 @@ impl LiveSync {
             Timing::default(),
             engine,
             move |engine: &mut SessionEngine| {
+                // The status bar says "syncing" while the round runs.
+                starting.request_repaint();
                 let _turn = rounds.lock().unwrap_or_else(PoisonError::into_inner);
                 // A round of a session that has ended must not sync.
                 if !sessions.is_current(session) {
@@ -206,15 +277,16 @@ impl LiveSync {
                     store = Some(
                         Store::open(&path)
                             .map_err(Error::from)
-                            .inspect_err(|error| eprintln!("sync round failed: {error}"))?,
+                            .inspect_err(|error| tracing::error!("sync round failed: {error}"))?,
                     );
                 }
                 let store = store.as_ref().expect("opened just above");
                 engine
                     .sync_once(store)
-                    .inspect_err(|error| eprintln!("sync round failed: {error}"))
+                    .inspect_err(|error| tracing::error!("sync round failed: {error}"))
             },
             move |_: &Status, summary: Option<Summary>| {
+                *downloading.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 if summary.is_some_and(|s| s.pulled > 0) {
                     updates.store(true, Ordering::SeqCst);
                 }
@@ -265,7 +337,7 @@ fn hint(key: &str) -> Option<String> {
 }
 
 fn mcp_error(error: Error) -> McpError {
-    eprintln!("MCP request failed: {error}");
+    tracing::error!("server request failed: {error}");
     match error {
         Error::Unauthorized | Error::NotSignedIn => McpError::SignedOut,
         Error::Offline(_) => McpError::Offline,
@@ -274,13 +346,24 @@ fn mcp_error(error: Error) -> McpError {
 }
 
 fn sign_in_error(error: Error) -> SignInError {
-    eprintln!("sign-in failed: {error}");
+    tracing::error!("sign-in failed: {error}");
     match error {
         Error::Unauthorized => SignInError::Rejected,
         Error::Offline(_) => SignInError::Offline,
         Error::NotSignedIn => SignInError::Replaced,
         other => SignInError::Failed(other.failure()),
     }
+}
+
+/// The answer that was waited for, once it is there.
+fn answer<T>(waiting: &mut Option<Receiver<Result<T, McpError>>>) -> Option<Result<T, McpError>> {
+    let result = match waiting.as_ref()?.try_recv() {
+        Err(TryRecvError::Empty) => return None,
+        Err(TryRecvError::Disconnected) => Err(McpError::Failed(Failure::Unexpected)),
+        Ok(result) => result,
+    };
+    *waiting = None;
+    Some(result)
 }
 
 impl SyncService for LiveSync {
@@ -331,7 +414,7 @@ impl SyncService for LiveSync {
         std::thread::spawn(move || {
             let result = (|| {
                 let store = Store::open(&path).map_err(|error| {
-                    eprintln!("cannot open the notes to sign in: {error}");
+                    tracing::error!("cannot open the notes to sign in: {error}");
                     SignInError::Failed(Failure::Store)
                 })?;
                 let handover = Handover {
@@ -386,6 +469,7 @@ impl SyncService for LiveSync {
     fn sign_out(&mut self) {
         self.attempt = None;
         self.managing = None;
+        self.listing = None;
         self.ready = None;
         self.scheduler = None;
         self.url = None;
@@ -403,40 +487,31 @@ impl SyncService for LiveSync {
         self.url.clone()
     }
 
+    fn downloading(&self) -> Option<usize> {
+        *self
+            .downloading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn manage(&mut self, request: McpRequest) {
-        let (send, answer) = mpsc::channel();
-        self.managing = Some(answer);
-        let Some(scheduler) = &self.scheduler else {
-            send.send(Err(McpError::SignedOut)).ok();
-            return;
-        };
-        let (sessions, rounds, context) = (
-            self.sessions.clone(),
-            self.rounds.clone(),
-            self.context.clone(),
-        );
-        let session = sessions.current();
-        // On the sync thread, which owns the tokens: two users of one refresh
-        // token would spend it twice.
-        scheduler.run(move |engine| {
-            let _turn = rounds.lock().unwrap_or_else(PoisonError::into_inner);
-            let result = if sessions.is_current(session) {
-                perform(engine, &request).map_err(mcp_error)
-            } else {
-                Err(McpError::SignedOut)
-            };
-            send.send(result).ok();
-            context.request_repaint();
-        });
+        self.managing = Some(self.ask(move |engine| perform(engine, &request)));
+    }
+
+    fn devices(&mut self, request: DeviceRequest) {
+        self.listing = Some(self.ask(move |engine| {
+            if let DeviceRequest::Revoke(id) = &request {
+                engine.manage(|api, token| api.revoke_device(token, id))?;
+            }
+            engine.manage(|api, token| api.devices(token))
+        }));
+    }
+
+    fn poll_devices(&mut self) -> Option<Result<Vec<DeviceInfo>, McpError>> {
+        answer(&mut self.listing)
     }
 
     fn poll_manage(&mut self) -> Option<Result<McpReply, McpError>> {
-        let result = match self.managing.as_ref()?.try_recv() {
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(McpError::Failed(Failure::Unexpected)),
-            Ok(result) => result,
-        };
-        self.managing = None;
-        Some(result)
+        answer(&mut self.managing)
     }
 }

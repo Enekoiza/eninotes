@@ -6,10 +6,42 @@ use jiff::{Timestamp, tz::TimeZone};
 pub const WINDOW_TITLE: &str = "Eninotes";
 pub const DROP_HERE: &str = "Soltar aquí";
 pub const SELECT_A_NOTE: &str = "Selecciona una nota";
+use eninotes_store::Error;
 pub use eninotes_store::text::{INBOX, copy_title};
 pub const NEW_NOTE: &str = "Nueva nota";
 pub const UNTITLED: &str = "Sin título";
 pub const ERROR: &str = "No se ha podido completar la operación";
+
+/// What failed, for the user; the technical detail goes to the log.
+pub fn error(error: &Error) -> String {
+    let reason = match error {
+        Error::Database(_) | Error::Migration(_) => "ha fallado la base de datos",
+        Error::Io(_) => "no se puede leer o escribir el fichero",
+        Error::Corrupt(_) => "hay datos que no se pueden leer",
+        Error::InvalidName => "el nombre del cuaderno no es válido",
+        Error::TitleTooLong => "el título es demasiado largo",
+        Error::BodyTooLarge => "la nota supera el límite de 1 MB",
+        Error::InboxIsPermanent => "la Entrada no se puede eliminar",
+        Error::NotFound => "ya no existe",
+    };
+    format!("{ERROR}: {reason}")
+}
+
+/// A count as es-ES writes it: grouped with dots from five digits on.
+pub fn number(value: usize) -> String {
+    let digits = value.to_string();
+    if digits.len() < 5 {
+        return digits;
+    }
+    let mut grouped = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push('.');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
 pub const DISMISS: &str = "Cerrar";
 
 /// Shown, before closing, when the notes cannot be opened.
@@ -66,7 +98,7 @@ pub fn note_count(count: usize) -> String {
     if count == 1 {
         "1 nota".to_owned()
     } else {
-        format!("{count} notas")
+        format!("{} notas", number(count))
     }
 }
 
@@ -146,6 +178,28 @@ pub const SYNC_SIGNED_OUT: &str = "La sesión ha caducado: vuelve a iniciarla";
 pub const SYNC_NOW: &str = "Sincronizar ahora";
 pub const SIGN_IN: &str = "Iniciar sesión…";
 pub const SIGN_OUT: &str = "Cerrar sesión";
+
+pub fn downloading(received: usize) -> String {
+    format!("Descargando tus notas… {} recibidas", number(received))
+}
+
+pub const DEVICES: &str = "Dispositivos";
+pub const DEVICES_LOADING: &str = "Consultando los dispositivos…";
+pub const DEVICES_OFFLINE: &str = "No se puede conectar con el servidor";
+pub const DEVICES_SIGNED_OUT: &str = "La sesión ha caducado: vuelve a iniciar sesión";
+pub const THIS_DEVICE: &str = "este PC";
+pub const DEVICE_REVOKED: &str = "revocado";
+pub const REVOKE_DEVICE: &str = "Revocar";
+pub const REVOKE_DEVICE_CONFIRM: &str = "Revocar dispositivo";
+pub const CLOSE: &str = "Cerrar";
+
+pub fn confirm_revoke_device(name: &str) -> String {
+    format!("¿Revocar «{name}»? Dejará de sincronizar; sus notas se quedan en ese PC.")
+}
+
+pub fn devices_failed(failure: Failure) -> String {
+    format!("No se ha podido completar: {}", failure_reason(failure))
+}
 
 pub const UPDATE_INSTALL: &str = "Instalar y reiniciar";
 pub const UPDATE_INSTALLING: &str = "Instalando la actualización…";

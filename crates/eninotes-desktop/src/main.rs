@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use eframe::egui::ViewportBuilder;
 use eninotes_desktop::{
     app::App,
-    strings,
+    logging, strings,
     sync::LiveSync,
     update::{LiveUpdates, release_config},
 };
@@ -20,6 +20,7 @@ fn main() -> eframe::Result {
     };
     let data = data_dir();
     let database = data.join("eninotes.db");
+    logging::start(&data.join("logs"));
     let Some(app) = App::open_at(&database, show_error) else {
         std::process::exit(1);
     };

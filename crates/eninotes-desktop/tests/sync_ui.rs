@@ -6,12 +6,14 @@ use common::{
     TestStore,
     ui::{UiTest, start, start_with},
 };
+use eframe::egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 use eninotes_desktop::{
     store::{Settled, Store},
     strings,
-    sync::{SignIn, SignInError, SyncService},
+    sync::{DeviceRequest, McpError, SignIn, SignInError, SyncService},
 };
+use eninotes_proto::DeviceInfo;
 use eninotes_sync::{Failure, Status};
 
 #[derive(Default)]
@@ -28,6 +30,10 @@ struct Shared {
     hold: bool,
     signed_out: usize,
     updates: bool,
+    downloading: Option<usize>,
+    devices: Vec<DeviceInfo>,
+    device_requests: Vec<DeviceRequest>,
+    device_answer: bool,
 }
 
 #[derive(Clone, Default)]
@@ -91,6 +97,18 @@ impl SyncService for Fake {
     }
     fn take_updates(&self) -> bool {
         self.with(|s| std::mem::take(&mut s.updates))
+    }
+    fn downloading(&self) -> Option<usize> {
+        self.with(|s| s.downloading)
+    }
+    fn devices(&mut self, request: DeviceRequest) {
+        self.with(|s| {
+            s.device_requests.push(request);
+            s.device_answer = true;
+        });
+    }
+    fn poll_devices(&mut self) -> Option<Result<Vec<DeviceInfo>, McpError>> {
+        self.with(|s| std::mem::take(&mut s.device_answer).then(|| Ok(s.devices.clone())))
     }
 }
 
@@ -639,4 +657,88 @@ fn while_signing_in_the_dialog_says_so_and_cannot_send_again() {
     ui.run();
     assert!(ui.query_by_label(strings::SIGNING_IN).is_none());
     assert!(ui.query_by_label(strings::SYNC_NOW).is_some());
+}
+
+#[test]
+fn reordering_tells_the_sync_to_follow() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    test.note(inbox, "Segunda", "");
+    test.note(inbox, "Primera", "");
+    let fake = Fake::signed_in(Status::Synced);
+    let mut ui = app_on(test, &fake);
+    // A click opens the card and gives it the focus the arrows need.
+    ui.get_by_label("Primera").click();
+    ui.run();
+    let before = fake.with(|s| s.local_changes);
+
+    ui.key_press_modifiers(Modifiers::ALT, Key::ArrowDown);
+    ui.run();
+
+    assert!(fake.with(|s| s.local_changes) > before);
+}
+
+fn two_devices() -> Fake {
+    let fake = Fake::signed_in(Status::Synced);
+    let device = |id: &str, name: &str, current| DeviceInfo {
+        id: id.into(),
+        name: name.into(),
+        created_at: 1_790_000_000,
+        last_seen_at: 1_790_000_000,
+        revoked: false,
+        current,
+    };
+    fake.with(|s| {
+        s.devices = vec![
+            device("a", "Sobremesa", true),
+            device("b", "Portátil", false),
+        ]
+    });
+    fake
+}
+
+#[test]
+fn the_devices_are_listed_and_only_another_one_can_be_revoked() {
+    let fake = two_devices();
+    let mut ui = app_with(&fake);
+
+    ui.get_by_label(strings::DEVICES).click();
+    ui.run();
+
+    assert!(ui.query_by_label_contains("Sobremesa").is_some());
+    assert!(ui.query_by_label_contains("Portátil").is_some());
+    assert_eq!(ui.query_all_by_label(strings::REVOKE_DEVICE).count(), 1);
+    assert_eq!(
+        fake.with(|s| s.device_requests.clone()),
+        [DeviceRequest::Load]
+    );
+}
+
+#[test]
+fn revoking_a_device_asks_first() {
+    let fake = two_devices();
+    let mut ui = app_with(&fake);
+    ui.get_by_label(strings::DEVICES).click();
+    ui.run();
+
+    ui.get_by_label(strings::REVOKE_DEVICE).click();
+    ui.run();
+    assert_eq!(fake.with(|s| s.device_requests.len()), 1);
+    ui.get_by_label(strings::REVOKE_DEVICE_CONFIRM).click();
+    ui.run();
+
+    assert_eq!(
+        fake.with(|s| s.device_requests.last().cloned()),
+        Some(DeviceRequest::Revoke("b".into()))
+    );
+}
+
+#[test]
+fn the_first_download_shows_how_far_it_has_got() {
+    let fake = Fake::signed_in(Status::Syncing);
+    fake.with(|s| s.downloading = Some(1500));
+
+    let ui = app_with(&fake);
+
+    assert!(ui.query_by_label(&strings::downloading(1500)).is_some());
 }

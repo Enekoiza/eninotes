@@ -184,3 +184,79 @@ fn ctrl_z_after_duplicating_does_nothing() {
         ["Nota 1", "Nota 2", "Nota 2 (copia)", "Nota 4", "Nota 3"]
     );
 }
+
+fn focus(ui: &mut UiTest, label: &str) {
+    ui.get_by_label(label).focus();
+    ui.run();
+}
+
+#[test]
+fn shift_f10_opens_the_card_menu_ready_to_use() {
+    let mut ui = with_notes(3);
+    focus(&mut ui, "Nota 2");
+
+    press(&mut ui, Modifiers::SHIFT, Key::F10);
+    ui.get_by_label(strings::DUPLICATE);
+    // The first entry has the focus.
+    press(&mut ui, Modifiers::NONE, Key::Enter);
+
+    assert_eq!(titles(&ui), ["Nota 2", "Nota 1", "Nota 3"]);
+    assert!(ui.state().board().notes()[0].pinned);
+}
+
+#[test]
+fn a_card_can_be_moved_to_another_notebook_from_the_keyboard() {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    test.note(inbox, "Viajera", "");
+    let other = test.store.create_notebook("Destino").unwrap().id;
+    let mut ui = start(test);
+    focus(&mut ui, "Viajera");
+    press(&mut ui, Modifiers::NONE, Key::Menu);
+
+    focus(&mut ui, strings::MOVE_TO);
+    press(&mut ui, Modifiers::NONE, Key::Enter);
+    // The notebook is also in the sidebar: the entry of the menu is the last.
+    ui.get_all_by_label("Destino").last().unwrap().focus();
+    ui.run();
+    press(&mut ui, Modifiers::NONE, Key::Enter);
+
+    assert_eq!(ui.state().store().notes(other).unwrap().len(), 1);
+}
+
+#[test]
+fn the_menu_key_opens_the_notebook_menu() {
+    let test = TestStore::new();
+    test.store.create_notebook("Trabajo").unwrap();
+    let mut ui = start(test);
+    focus(&mut ui, "Trabajo");
+
+    press(&mut ui, Modifiers::NONE, Key::Menu);
+    ui.get_by_label(strings::EXPORT);
+    press(&mut ui, Modifiers::NONE, Key::Enter);
+
+    // The first entry renames.
+    ui.get_by_label(strings::NOTEBOOK_NAME);
+}
+
+#[test]
+fn alt_arrows_reorder_notebooks() {
+    let test = TestStore::new();
+    test.store.create_notebook("Uno").unwrap();
+    test.store.create_notebook("Dos").unwrap();
+    let mut ui = start(test);
+    let names = |ui: &UiTest| -> Vec<String> {
+        let notebooks = ui.state().store().notebooks().unwrap();
+        notebooks.into_iter().map(|n| n.name).collect()
+    };
+    let before = names(&ui);
+    focus(&mut ui, &before[2]);
+
+    press(&mut ui, Modifiers::ALT, Key::ArrowUp);
+    assert_eq!(
+        names(&ui),
+        [&before[0], &before[2], &before[1]].map(String::clone)
+    );
+    press(&mut ui, Modifiers::ALT, Key::ArrowDown);
+    assert_eq!(names(&ui), before);
+}

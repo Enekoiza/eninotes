@@ -18,6 +18,9 @@ jiff = "1.1.0"
 rfd = "0.18.0"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 tokio = { version = "1.54.1", features = ["rt"] }
+tracing = "0.1.44"
+tracing-appender = "0.2.5"
+tracing-subscriber = "0.3.23"
 uuid = "1.29.3"
 
 [dev-dependencies]

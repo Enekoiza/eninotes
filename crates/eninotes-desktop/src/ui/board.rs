@@ -20,7 +20,7 @@ const PADDING: f32 = 10.0;
 const ROUNDING: f32 = 8.0;
 const SMALL_TEXT: f32 = 11.0;
 
-const ARROWS: EventFilter = EventFilter {
+pub(super) const ARROWS: EventFilter = EventFilter {
     tab: false,
     horizontal_arrows: true,
     vertical_arrows: true,
@@ -100,9 +100,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         let pinned = note.pinned;
         let from_mcp = note.from_mcp;
-        response.context_menu(|ui| {
+        super::context_menu(&response, |ui, focus| {
             let pin = if pinned { strings::UNPIN } else { strings::PIN };
-            if ui.button(pin).clicked() {
+            let first = ui.button(pin);
+            if focus {
+                first.request_focus();
+            }
+            if first.clicked() {
                 command = Some(Command::Pin(id, !pinned));
             }
             if ui.button(strings::DUPLICATE).clicked() {
@@ -125,7 +129,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let selected = app.selected() == Some(id);
             let modified = strings::date_time(&note.updated_at, &app.time_zone);
             let (note, excerpt) = app.card(index);
-            let time = paint_card(ui, ui.painter(), rect, note, excerpt, &modified, selected);
+            // The card with the keyboard focus is outlined like the open one.
+            let outlined = selected || response.has_focus();
+            let time = paint_card(ui, ui.painter(), rect, note, excerpt, &modified, outlined);
             let time = ui.interact(time, Id::unique((id, "modified")), Sense::hover());
             time.widget_info(|| WidgetInfo::labeled(Role::Label, true, modified.as_str()));
             if pinned {
