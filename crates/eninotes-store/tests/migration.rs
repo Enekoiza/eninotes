@@ -71,3 +71,52 @@ fn rows_from_before_sync_are_queued_as_new() {
     );
     assert!(pending.iter().all(|c| c.base_rev.is_none()));
 }
+
+#[test]
+fn a_trash_from_the_previous_version_stays_visible() {
+    let dir = tempfile::tempdir().expect("temporary folder");
+    let path = dir.path().join("eninotes.db");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::migrate!("./migrations")
+            .run_to(4, &mut conn)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO notebooks (id, name, position, is_default, created_at, updated_at)
+             VALUES ('019a0000-0000-7000-8000-000000000001', 'Inbox', '80', 1, ?, ?)",
+        )
+        .bind(NOW)
+        .bind(NOW)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO notes (id, notebook_id, title, body, position, created_at, updated_at, deleted_at)
+             VALUES ('019a0000-0000-7000-8000-000000000002',
+                     '019a0000-0000-7000-8000-000000000001', 'vieja', '', '80', ?, ?, ?)",
+        )
+        .bind(NOW)
+        .bind(NOW)
+        .bind(RECENT)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        conn.close().await.unwrap();
+    });
+    drop(runtime);
+
+    let store = Store::open(&path).unwrap();
+
+    let trash = store.trash().unwrap();
+    assert_eq!(trash.notes.len(), 1);
+    assert_eq!(trash.notes[0].note.title, "vieja");
+}

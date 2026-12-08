@@ -31,6 +31,15 @@ pub struct Summary {
     pub resynced: bool,
 }
 
+/// A page of a download that has just been applied.
+#[derive(Clone, Copy, Debug)]
+pub struct Page {
+    /// Part of the first download of this device (FR-SY-08).
+    pub first: bool,
+    /// Rows received so far in this download.
+    pub received: usize,
+}
+
 struct Access {
     token: String,
     expires: Instant,
@@ -52,6 +61,7 @@ pub struct Engine<A, C> {
     api: A,
     credentials: C,
     access: Option<Access>,
+    on_page: Option<Box<dyn Fn(Page) + Send>>,
 }
 
 impl<A: Api, C: CredentialStore> Engine<A, C> {
@@ -60,7 +70,13 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
             api,
             credentials,
             access: None,
+            on_page: None,
         }
+    }
+
+    /// `hear` is told of each page as soon as it is in the store.
+    pub fn on_page(&mut self, hear: impl Fn(Page) + Send + 'static) {
+        self.on_page = Some(Box::new(hear));
     }
 
     pub fn credentials(&self) -> &C {
@@ -107,7 +123,7 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
     pub fn sync_once(&mut self, store: &Store) -> Result<Summary> {
         let mut summary = Summary::default();
         let first_time = store.sync_value("last_pulled_rev")?.is_none();
-        let refused = if first_time {
+        let mut refused = if first_time {
             self.pull(store, &mut summary)?;
             self.push(store, &mut summary)?
         } else {
@@ -115,6 +131,10 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
             self.pull(store, &mut summary)?;
             refused
         };
+        if store.restore_notebooks_in_use()? > 0 {
+            let again = self.push(store, &mut summary)?;
+            refused = refused.or(again);
+        }
         match refused {
             None => Ok(summary),
             Some(cause) => Err(Error::Refused {
@@ -198,6 +218,8 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
     }
 
     fn pull(&mut self, store: &Store, summary: &mut Summary) -> Result<()> {
+        let first = store.sync_value("last_pulled_rev")?.is_none();
+        let before = summary.pulled;
         let mut since = match store.sync_value("last_pulled_rev")? {
             Some(text) => text.parse().unwrap_or(0),
             None => 0,
@@ -231,6 +253,12 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
             }
             summary.pulled += page.notebooks.len() + page.notes.len();
             store.apply_pull(&page)?;
+            if let Some(hear) = &self.on_page {
+                hear(Page {
+                    first,
+                    received: summary.pulled - before,
+                });
+            }
             since = page.next_since;
             if !page.has_more {
                 break;

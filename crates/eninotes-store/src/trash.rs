@@ -2,7 +2,7 @@
 
 use eninotes_core::{note::Note, notebook::Notebook};
 use jiff::SignedDuration;
-use sqlx::Row;
+use sqlx::{Row, SqliteConnection};
 use uuid::Uuid;
 
 use super::{Error, Result, Store, notebooks::notebook, notes::note, timestamp_text};
@@ -55,7 +55,8 @@ impl Store {
                         (SELECT COUNT(*) FROM notes n
                          WHERE n.notebook_id = b.id AND n.deleted_at = b.deleted_at) AS note_count
                  FROM notebooks b
-                 WHERE b.deleted_at IS NOT NULL ORDER BY b.deleted_at DESC, b.id",
+                 WHERE b.deleted_at IS NOT NULL AND b.purged = 0
+                 ORDER BY b.deleted_at DESC, b.id",
             )
             .fetch_all(&self.pool)
             .await?
@@ -72,7 +73,7 @@ impl Store {
                 "SELECT n.id, n.notebook_id, n.position, n.title, n.body, n.pinned, n.origin,
                         n.updated_at, n.deleted_at
                  FROM notes n JOIN notebooks b ON b.id = n.notebook_id
-                 WHERE n.deleted_at IS NOT NULL
+                 WHERE n.deleted_at IS NOT NULL AND n.purged = 0
                    AND (b.deleted_at IS NULL OR b.deleted_at <> n.deleted_at)
                  ORDER BY n.deleted_at DESC, n.id",
             )
@@ -149,21 +150,44 @@ impl Store {
         self.purge("~".to_owned())
     }
 
-    /// Hard-deletes what was moved to the trash at `cutoff` or earlier. Notes
-    /// go first; a notebook takes any it still holds with it.
+    /// Removes what was moved to the trash at `cutoff` or earlier. What the
+    /// server has yet to hear about is only hidden, see [`sweep`].
     fn purge(&self, cutoff: String) -> Result<()> {
         self.run(async {
             let mut tx = self.write_tx().await?;
-            sqlx::query("DELETE FROM notes WHERE deleted_at <= ?")
-                .bind(&cutoff)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM notebooks WHERE deleted_at <= ?")
-                .bind(&cutoff)
-                .execute(&mut *tx)
-                .await?;
+            for table in [
+                "UPDATE notes SET purged = 1 WHERE deleted_at <= ?",
+                "UPDATE notebooks SET purged = 1 WHERE deleted_at <= ?",
+            ] {
+                sqlx::query(table).bind(&cutoff).execute(&mut *tx).await?;
+            }
+            sweep(&mut tx).await?;
             tx.commit().await?;
             Ok(())
         })
     }
+}
+
+/// Hard-deletes the purged rows that have nothing left to send. A change still
+/// queued is kept only for a row the server has, or may have, received. A
+/// notebook stays while it holds a note that is not going with it.
+pub(crate) async fn sweep(db: &mut SqliteConnection) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM notes WHERE purged = 1 AND NOT EXISTS (
+             SELECT 1 FROM outbox o WHERE o.entity = 'note' AND o.entity_id = notes.id
+                 AND (notes.rev IS NOT NULL OR o.change_id IS NOT NULL))",
+    )
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "DELETE FROM notebooks WHERE purged = 1 AND NOT EXISTS (
+             SELECT 1 FROM outbox o WHERE o.entity = 'notebook' AND o.entity_id = notebooks.id
+                 AND (notebooks.rev IS NOT NULL OR o.change_id IS NOT NULL))
+         AND NOT EXISTS (
+             SELECT 1 FROM notes n WHERE n.notebook_id = notebooks.id
+                 AND (n.deleted_at IS NULL OR n.purged = 1))",
+    )
+    .execute(&mut *db)
+    .await?;
+    Ok(())
 }

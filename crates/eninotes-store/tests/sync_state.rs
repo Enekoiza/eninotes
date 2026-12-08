@@ -317,7 +317,7 @@ fn a_reopened_note_after_a_conflict_saves_from_the_base() {
 }
 
 #[test]
-fn an_edit_made_while_a_change_was_on_the_way_stays_queued_from_the_new_revision() {
+fn an_edit_made_while_a_change_was_on_the_way_stays_queued_from_the_revision_seen() {
     let test = TestStore::new();
     let note = test.store.create_note(test.inbox()).unwrap();
     test.settle_all();
@@ -336,7 +336,7 @@ fn an_edit_made_while_a_change_was_on_the_way_stays_queued_from_the_new_revision
         .unwrap();
     let left = test.store.pending_changes(200).unwrap();
     assert_eq!(left.len(), 1);
-    assert_eq!(left[0].base_rev, Some(5));
+    assert_eq!(left[0].base_rev, Some(1));
     assert!(left[0].groups.contains(&Group::Content {
         title: "dos".into(),
         body: String::new()
@@ -707,5 +707,101 @@ fn a_pin_made_while_an_accepted_text_was_on_the_way_sends_only_the_pin() {
     let left = test.store.pending_changes(200).unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].groups, [Group::Flags { pinned: true }]);
-    assert_eq!(left[0].base_rev, Some(5));
+    assert_eq!(left[0].base_rev, Some(1));
+}
+
+fn queued_delete(test: &TestStore, id: uuid::Uuid) -> bool {
+    test.store.pending_changes(200).unwrap().iter().any(|c| {
+        c.id == id.to_string()
+            && c.groups.iter().any(|g| {
+                matches!(
+                    g,
+                    Group::Lifecycle {
+                        deleted_at: Some(_)
+                    }
+                )
+            })
+    })
+}
+
+#[test]
+fn emptying_the_trash_still_sends_an_unsent_delete() {
+    let test = TestStore::new();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    let book = test.store.create_notebook("libro").unwrap();
+    let inside = test.store.create_note(book.id).unwrap();
+    test.settle_all();
+    test.store.delete_note(note.id).unwrap();
+    test.store.delete_notebook(book.id).unwrap();
+
+    test.store.empty_trash().unwrap();
+
+    let trash = test.store.trash().unwrap();
+    assert!(trash.notes.is_empty() && trash.notebooks.is_empty());
+    assert!(queued_delete(&test, note.id));
+    assert!(queued_delete(&test, inside.id));
+    assert!(queued_delete(&test, book.id));
+}
+
+#[test]
+fn the_30_day_purge_still_sends_an_unsent_delete() {
+    let test = TestStore::new();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    test.settle_all();
+    test.store.delete_note(note.id).unwrap();
+    test.clock
+        .advance(jiff::SignedDuration::from_hours(31 * 24));
+
+    test.store.purge_expired().unwrap();
+
+    assert!(test.store.trash().unwrap().notes.is_empty());
+    assert!(queued_delete(&test, note.id));
+}
+
+#[test]
+fn a_purged_row_goes_once_the_server_accepts_the_delete() {
+    let test = TestStore::new();
+    let book = test.store.create_notebook("libro").unwrap();
+    let inside = test.store.create_note(book.id).unwrap();
+    test.settle_all();
+    test.store.delete_notebook(book.id).unwrap();
+    test.store.empty_trash().unwrap();
+    assert!(queued_delete(&test, inside.id));
+
+    test.settle_all();
+
+    assert!(test.store.note_rev(inside.id).is_err());
+    assert!(test.store.pending_changes(200).unwrap().is_empty());
+}
+
+#[test]
+fn a_purge_never_takes_a_live_note_with_its_notebook() {
+    let test = TestStore::new();
+    let book = test.store.create_notebook("libro").unwrap();
+    test.settle_all();
+    let note = test.store.create_note(book.id).unwrap();
+    test.settle_all();
+    // As another device's delete of the notebook would arrive.
+    test.store
+        .apply_pull(&eninotes_proto::PullResponse {
+            notebooks: vec![eninotes_proto::NotebookRow {
+                id: book.id.to_string(),
+                name: "libro".into(),
+                position: book.position.to_string(),
+                color: None,
+                is_default: false,
+                created_at: "2026-12-05T10:00:00.000Z".into(),
+                updated_at: "2026-12-05T10:00:00.000Z".into(),
+                deleted_at: Some("2026-12-05T10:00:00.000Z".into()),
+                rev: 9,
+            }],
+            notes: Vec::new(),
+            next_since: 9,
+            has_more: false,
+        })
+        .unwrap();
+
+    test.store.empty_trash().unwrap();
+
+    assert_eq!(rev_of_note(&test, note.id), Some(1));
 }

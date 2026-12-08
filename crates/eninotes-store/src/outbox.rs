@@ -91,10 +91,12 @@ impl Store {
         })
     }
 
-    /// Takes sent changes off the queue and records the revisions the server
-    /// gave. A row edited again while its change was on the way stays queued,
-    /// from the revision the server just gave it. A text that went out
-    /// unchanged is not queued again.
+    /// Takes sent changes off the queue. Only a row the server did not have
+    /// yet takes the revision it was given: for any other, another device may
+    /// have written in between, and only a pull tells what this one has seen.
+    /// The server lets a device write over its own changes, so an old revision
+    /// does no harm. A row edited again while its change was on the way stays
+    /// queued, and a text that went out unchanged is not queued again.
     pub fn settle_pushed(&self, settled: &[Settled]) -> Result<()> {
         self.run(async {
             let mut tx = self.write_tx().await?;
@@ -188,7 +190,11 @@ impl Store {
                         .await?;
                     continue;
                 };
-                sqlx::query(update)
+                let first = match one.entity {
+                    Entity::Note => "UPDATE notes SET rev = ? WHERE id = ? AND rev IS NULL",
+                    Entity::Notebook => "UPDATE notebooks SET rev = ? WHERE id = ? AND rev IS NULL",
+                };
+                sqlx::query(first)
                     .bind(rev)
                     .bind(&one.id)
                     .execute(&mut *tx)
@@ -196,7 +202,7 @@ impl Store {
                 if removed == 0 {
                     sqlx::query(
                         "UPDATE outbox
-                         SET base_rev = ?, fields = json_remove(fields, '$.create'),
+                         SET base_rev = COALESCE(base_rev, ?), fields = json_remove(fields, '$.create'),
                              change_id = NULL, edited_since_sent = 0
                          WHERE entity = ? AND entity_id = ?",
                     )
@@ -212,6 +218,7 @@ impl Store {
                         .await?;
                 }
             }
+            crate::trash::sweep(&mut tx).await?;
             tx.commit().await?;
             Ok(())
         })

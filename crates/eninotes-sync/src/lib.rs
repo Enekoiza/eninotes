@@ -13,7 +13,7 @@ mod windows_credentials;
 
 pub use api::{Api, HttpApi, ManagementApi, server_url};
 pub use credentials::{CredentialStore, MemoryCredentials};
-pub use engine::{Engine, Handover, Summary};
+pub use engine::{Engine, Handover, Page, Summary};
 pub use error::{Error, Failure, Result};
 pub use mcp_key::{MCP_KEY_SERVICE, McpConnection, McpKeyStore, MemoryMcpKeys};
 pub use scheduler::{Scheduler, Status, Timing};

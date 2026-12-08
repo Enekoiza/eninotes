@@ -62,7 +62,7 @@ fn prune(folder: &Path, made: &Path) {
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(e) => {
-            eprintln!("cannot list the backups: {e}");
+            tracing::error!("cannot list the backups: {e}");
             return;
         }
     };
@@ -80,7 +80,7 @@ fn prune(folder: &Path, made: &Path) {
     let surplus = copies.len().saturating_sub(KEPT - 1);
     for (_, path) in copies.into_iter().take(surplus) {
         if let Err(e) = std::fs::remove_file(&path) {
-            eprintln!("cannot delete the old backup {}: {e}", path.display());
+            tracing::error!("cannot delete the old backup {}: {e}", path.display());
         }
     }
 }
