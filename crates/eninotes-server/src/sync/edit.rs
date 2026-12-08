@@ -209,6 +209,10 @@ async fn edit_note(
         notebook.clone_from(target);
         position.clone_from(key);
     }
+    let pinned: bool = match (groups.pinned, flags_written) {
+        (Some(pinned), true) => pinned,
+        _ => row.try_get("pinned")?,
+    };
     // An edit of a deleted note brings it back, unless this change says otherwise.
     let revive = was_deleted
         && groups.deleted_at.is_none()
@@ -226,10 +230,6 @@ async fn edit_note(
         let (title, body): (String, String) = match (&groups.content, content_written) {
             (Some((title, body)), true) => (title.clone(), body.clone()),
             _ => (row.try_get("title")?, row.try_get("body")?),
-        };
-        let pinned: bool = match (groups.pinned, flags_written) {
-            (Some(pinned), true) => pinned,
-            _ => row.try_get("pinned")?,
         };
         let pick = |written: bool, group: &str| -> Result<(i64, String), ApiError> {
             if written {
@@ -271,14 +271,20 @@ async fn edit_note(
         .execute(&mut *tx)
         .await?;
         tally.rev = stamp;
+    } else if lifecycle == Some(Verdict::Skip) {
+        tally.rev = resend("UPDATE notes SET rev = ? WHERE id = ?", tx, rev, &change.id).await?;
     }
 
     if content == Some(Verdict::Copy) {
         if let Some((title, body)) = &groups.content {
             // The text that lost is kept, so nothing the device wrote is lost.
             let title = conflict_title(title, &device_name(tx, device).await?, &clock::date(now));
-            let copy_rev =
-                conflict_copy(tx, device, rev, change, &notebook, &position, &title, body).await?;
+            let place = Place {
+                notebook: &notebook,
+                position: &position,
+                pinned,
+            };
+            let copy_rev = conflict_copy(tx, device, rev, change, &place, &title, body).await?;
             tally = Tally {
                 outcome: Outcome::ConflictCopy,
                 rev: copy_rev,
@@ -290,11 +296,35 @@ async fn edit_note(
     Ok(tally)
 }
 
+/// Gives a row a new revision without changing it, so that a device whose
+/// delete was dropped receives the row again.
+async fn resend(
+    update: &'static str,
+    tx: &mut MySqlConnection,
+    rev: &mut i64,
+    id: &str,
+) -> Result<i64, ApiError> {
+    *rev += 1;
+    sqlx::query(update)
+        .bind(*rev)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    Ok(*rev)
+}
+
 async fn device_name(tx: &mut MySqlConnection, device: &Device) -> Result<String, ApiError> {
     Ok(sqlx::query_scalar("SELECT name FROM devices WHERE id = ?")
         .bind(&device.id)
         .fetch_one(&mut *tx)
         .await?)
+}
+
+/// Where the note that won sits on its board.
+struct Place<'a> {
+    notebook: &'a str,
+    position: &'a str,
+    pinned: bool,
 }
 
 /// Inserts the note that keeps the text that lost, directly after the original,
@@ -305,25 +335,26 @@ async fn conflict_copy(
     device: &Device,
     rev: &mut i64,
     change: &Parsed,
-    notebook: &str,
-    original_position: &str,
+    place: &Place<'_>,
     title: &str,
     body: &str,
 ) -> Result<i64, ApiError> {
     let next: Option<String> = sqlx::query_scalar(
         "SELECT position FROM notes
          WHERE user_id = ? AND notebook_id = ? AND deleted_at IS NULL AND position > ?
+           AND pinned = ?
          ORDER BY position LIMIT 1",
     )
     .bind(&device.user)
-    .bind(notebook)
-    .bind(original_position)
+    .bind(place.notebook)
+    .bind(place.position)
+    .bind(place.pinned)
     .fetch_optional(&mut *tx)
     .await?;
     let key = |text: &str| {
         Position::parse(text).map_err(|_| ApiError::internal("a stored position is malformed"))
     };
-    let lower = key(original_position)?;
+    let lower = key(place.position)?;
     let upper = next.as_deref().map(key).transpose()?;
     let position = Position::between(Some(&lower), upper.as_ref())
         .map_err(|_| ApiError::internal("no position fits after the original"))?
@@ -335,14 +366,15 @@ async fn conflict_copy(
              updated_at, deleted_at, purge_at, rev, updated_by_device,
              content_rev, content_device, placement_rev, placement_device,
              flags_rev, flags_device, lifecycle_rev, lifecycle_device)
-         VALUES (?, ?, ?, ?, ?, ?, FALSE, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&device.user)
-    .bind(notebook)
+    .bind(place.notebook)
     .bind(title)
     .bind(body)
     .bind(&position)
+    .bind(place.pinned)
     .bind(&change.updated_at)
     .bind(&change.updated_at)
     .bind(*rev)
@@ -496,6 +528,9 @@ async fn edit_notebook(
         .execute(&mut *tx)
         .await?;
         tally.rev = stamp;
+    } else if lifecycle == Some(Verdict::Skip) {
+        let update = "UPDATE notebooks SET rev = ? WHERE id = ?";
+        tally.rev = resend(update, tx, rev, &change.id).await?;
     }
     Ok(tally)
 }
