@@ -29,6 +29,8 @@ pub struct Summary {
     pub pulled: usize,
     /// Whether everything was fetched again after a `Gone`.
     pub resynced: bool,
+    /// Deleted notebooks brought back because they still hold a live note.
+    pub restored: usize,
 }
 
 /// A page of a download that has just been applied.
@@ -120,19 +122,22 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
     /// pulled fetches first, so that it takes the server's Inbox before it
     /// could send its own. A refused change stays queued; the others and the
     /// pull still go, then the refusal is returned with what the round did.
+    /// Every push that sends something is followed by a pull.
     pub fn sync_once(&mut self, store: &Store) -> Result<Summary> {
         let mut summary = Summary::default();
         let first_time = store.sync_value("last_pulled_rev")?.is_none();
         let mut refused = if first_time {
             self.pull(store, &mut summary)?;
-            self.push(store, &mut summary)?
+            self.push_then_pull(store, &mut summary)?
         } else {
             let refused = self.push(store, &mut summary)?;
             self.pull(store, &mut summary)?;
             refused
         };
-        if store.restore_notebooks_in_use()? > 0 {
-            let again = self.push(store, &mut summary)?;
+        let restored = store.restore_notebooks_in_use()?;
+        summary.restored = restored as usize;
+        if restored > 0 {
+            let again = self.push_then_pull(store, &mut summary)?;
             refused = refused.or(again);
         }
         match refused {
@@ -142,6 +147,19 @@ impl<A: Api, C: CredentialStore> Engine<A, C> {
                 summary,
             }),
         }
+    }
+
+    /// Sends what is queued and, if anything went out, pulls: the server takes a
+    /// stale base as this device's own only while its device id stays the same,
+    /// and a new sign-in gets a new one, so what this device wrote must be seen
+    /// at its new revisions before it is edited again.
+    fn push_then_pull(&mut self, store: &Store, summary: &mut Summary) -> Result<Option<Error>> {
+        let before = summary.pushed;
+        let refused = self.push(store, summary)?;
+        if summary.pushed > before {
+            self.pull(store, summary)?;
+        }
+        Ok(refused)
     }
 
     /// Sends everything queued that the server does not refuse. Returns the

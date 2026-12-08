@@ -1237,6 +1237,48 @@ fn a_note_edited_before_the_notebook_delete_arrives_keeps_the_notebook() {
 }
 
 #[test]
+fn a_round_reports_the_notebooks_it_brought_back() {
+    let (_runtime, app) = start();
+    let (mut first, mut second, book, note) = shared_notebook(&app);
+    first.store.delete_notebook(book).unwrap();
+    first.sync().unwrap();
+
+    second.store.update_note(note, "editada", "").unwrap();
+    let summary = second.sync().unwrap();
+
+    assert_eq!(summary.restored, 1);
+}
+
+#[test]
+fn a_new_sign_in_can_still_delete_a_notebook_it_brought_back() {
+    let (_runtime, app) = start();
+    let (mut first, mut second, book, note) = shared_notebook(&app);
+    first.store.delete_notebook(book).unwrap();
+    first.sync().unwrap();
+    second.store.update_note(note, "editada", "").unwrap();
+    assert_eq!(second.sync().unwrap().restored, 1);
+
+    second
+        .engine
+        .login(
+            &second.store,
+            &LoginRequest {
+                email: EMAIL.into(),
+                password: PASSWORD.into(),
+                device_name: "dos".into(),
+            },
+        )
+        .unwrap();
+    second.store.delete_notebook(book).unwrap();
+    second.sync().unwrap();
+    first.sync().unwrap();
+
+    for pc in [first, second] {
+        assert!(!pc.store.notebooks().unwrap().iter().any(|n| n.id == book));
+    }
+}
+
+#[test]
 fn each_page_of_a_download_is_reported() {
     let (_runtime, app) = start();
     let mut first = Pc::sign_in(&app, "uno");

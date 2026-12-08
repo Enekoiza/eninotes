@@ -95,8 +95,12 @@ impl Store {
     /// yet takes the revision it was given: for any other, another device may
     /// have written in between, and only a pull tells what this one has seen.
     /// The server lets a device write over its own changes, so an old revision
-    /// does no harm. A row edited again while its change was on the way stays
-    /// queued, and a text that went out unchanged is not queued again.
+    /// does no harm. That holds only while the device id stays the same; a new
+    /// sign-in gets a new one, which is why the engine pulls after every push
+    /// that sends something. A round cut short between its push and its pull
+    /// can still leave an old revision behind. A row edited again while its
+    /// change was on the way stays queued, and a text that went out unchanged
+    /// is not queued again.
     pub fn settle_pushed(&self, settled: &[Settled]) -> Result<()> {
         self.run(async {
             let mut tx = self.write_tx().await?;

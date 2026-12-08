@@ -287,7 +287,7 @@ impl LiveSync {
             },
             move |_: &Status, summary: Option<Summary>| {
                 *downloading.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                if summary.is_some_and(|s| s.pulled > 0) {
+                if summary.is_some_and(|s| s.pulled > 0 || s.restored > 0) {
                     updates.store(true, Ordering::SeqCst);
                 }
                 context.request_repaint();

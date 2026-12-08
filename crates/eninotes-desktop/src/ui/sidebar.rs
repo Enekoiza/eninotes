@@ -7,7 +7,7 @@ use eframe::egui::{
 use eninotes_core::notebook::Notebook;
 use uuid::Uuid;
 
-use super::{board::ARROWS, dialog::Dialog};
+use super::dialog::Dialog;
 use crate::{app::App, strings};
 
 const ROW_HEIGHT: f32 = 28.0;
@@ -103,8 +103,6 @@ fn list(app: &mut App, ui: &mut Ui) {
             action = Some(Action::MoveNote(*note, notebook.id));
         }
         if response.has_focus() {
-            // Keep the arrows for reordering instead of moving the focus.
-            ui.memory_mut(|m| m.set_focus_lock_filter(response.id, ARROWS));
             let index = rows.len() - 1;
             ui.input_mut(|i| {
                 if i.consume_key(Modifiers::ALT, Key::ArrowUp) {

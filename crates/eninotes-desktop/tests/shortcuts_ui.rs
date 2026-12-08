@@ -239,16 +239,18 @@ fn the_menu_key_opens_the_notebook_menu() {
     ui.get_by_label(strings::NOTEBOOK_NAME);
 }
 
+/// Notebook names as stored, in sidebar order.
+fn names(ui: &UiTest) -> Vec<String> {
+    let notebooks = ui.state().store().notebooks().unwrap();
+    notebooks.into_iter().map(|n| n.name).collect()
+}
+
 #[test]
 fn alt_arrows_reorder_notebooks() {
     let test = TestStore::new();
     test.store.create_notebook("Uno").unwrap();
     test.store.create_notebook("Dos").unwrap();
     let mut ui = start(test);
-    let names = |ui: &UiTest| -> Vec<String> {
-        let notebooks = ui.state().store().notebooks().unwrap();
-        notebooks.into_iter().map(|n| n.name).collect()
-    };
     let before = names(&ui);
     focus(&mut ui, &before[2]);
 
@@ -257,6 +259,24 @@ fn alt_arrows_reorder_notebooks() {
         names(&ui),
         [&before[0], &before[2], &before[1]].map(String::clone)
     );
+    assert!(ui.get_by_label(&before[2]).is_focused());
     press(&mut ui, Modifiers::ALT, Key::ArrowDown);
+    assert_eq!(names(&ui), before);
+    assert!(ui.get_by_label(&before[2]).is_focused());
+}
+
+#[test]
+fn plain_arrows_move_the_focus_between_notebooks() {
+    let test = TestStore::new();
+    test.store.create_notebook("Uno").unwrap();
+    test.store.create_notebook("Dos").unwrap();
+    let mut ui = start(test);
+    let before = names(&ui);
+    focus(&mut ui, &before[1]);
+
+    press(&mut ui, Modifiers::NONE, Key::ArrowDown);
+    assert!(ui.get_by_label(&before[2]).is_focused());
+    press(&mut ui, Modifiers::NONE, Key::ArrowUp);
+    assert!(ui.get_by_label(&before[1]).is_focused());
     assert_eq!(names(&ui), before);
 }

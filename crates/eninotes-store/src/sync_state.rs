@@ -250,8 +250,8 @@ impl Store {
     /// is queued as new. Returns whether that happened. Another address for
     /// the same account keeps everything. A notebook only known from its notes
     /// is sent with the time it is sent as its dates, or forgotten when it
-    /// holds no note. What was purged from the trash is forgotten rather than
-    /// sent to the new account.
+    /// holds no note, or only notes purged from the trash. What was purged from
+    /// the trash is forgotten rather than sent to the new account.
     pub fn begin_session(&self, server_url: &str, account: &str, device_id: &str) -> Result<bool> {
         let account = account.trim().to_lowercase();
         let now = self.now();
