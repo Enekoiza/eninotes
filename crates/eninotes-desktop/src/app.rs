@@ -320,8 +320,8 @@ impl App {
         if !self.sync.as_ref().is_some_and(|sync| sync.is_signed_in()) {
             return false;
         }
-        let queued = self.store.pending_changes(1);
-        self.report(queued).is_some_and(|q| !q.is_empty())
+        let queued = self.store.has_pending_changes();
+        self.report(queued).unwrap_or(false)
     }
 
     fn send_queued(&mut self) {

@@ -871,6 +871,45 @@ fn closing_with_nothing_to_send_keeps_the_window_until_it_ends() {
     assert!(!commands(&ui).contains(&ViewportCommand::Visible(false)));
 }
 
+/// In the second connection: a notebook made, deleted and purged before it was
+/// ever sent, which leaves a queued change with no row behind it.
+fn orphan_a_change(other: &Store) {
+    let notebook = other.create_notebook("x").unwrap();
+    other.delete_notebook(notebook.id).unwrap();
+    other.empty_trash().unwrap();
+}
+
+#[test]
+fn closing_hides_the_window_even_behind_a_change_purged_before_it_was_sent() {
+    let fake = Fake::signed_in(Status::Synced);
+    let (mut ui, other) = app_with_a_note(&fake, true);
+    orphan_a_change(&other);
+    let inbox = other
+        .notebooks()
+        .unwrap()
+        .into_iter()
+        .find(|n| n.is_default)
+        .unwrap();
+    other.create_note(inbox.id).unwrap();
+
+    request_close(&mut ui);
+
+    assert!(commands(&ui).contains(&ViewportCommand::Visible(false)));
+}
+
+#[test]
+fn closing_with_only_purged_unsent_changes_keeps_the_window() {
+    let fake = Fake::signed_in(Status::Synced);
+    let (mut ui, other) = app_with_a_note(&fake, true);
+    orphan_a_change(&other);
+
+    request_close(&mut ui);
+
+    assert!(!commands(&ui).contains(&ViewportCommand::Visible(false)));
+    ui.state_mut().close();
+    assert!(fake.with(|s| s.flushes.is_empty()));
+}
+
 #[test]
 fn a_close_held_back_by_a_capture_does_not_hide_the_window() {
     let fake = Fake::signed_in(Status::Synced);

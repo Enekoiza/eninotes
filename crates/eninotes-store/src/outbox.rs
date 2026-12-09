@@ -91,6 +91,21 @@ impl Store {
         })
     }
 
+    /// Whether anything queued would be sent: rows purged for good before
+    /// they were ever sent do not count. Only reads.
+    pub fn has_pending_changes(&self) -> Result<bool> {
+        self.run(async {
+            let queued: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM outbox o WHERE CASE o.entity
+                     WHEN 'note' THEN EXISTS (SELECT 1 FROM notes WHERE id = o.entity_id)
+                     ELSE EXISTS (SELECT 1 FROM notebooks WHERE id = o.entity_id) END)",
+            )
+            .fetch_one(&self.pool)
+            .await?;
+            Ok(queued)
+        })
+    }
+
     /// Takes sent changes off the queue. Only a row the server did not have
     /// yet takes the revision it was given: for any other, another device may
     /// have written in between, and only a pull tells what this one has seen.
