@@ -35,15 +35,15 @@ A macOS build of `eninotes-desktop`, for personal use for now, with the Claude (
 | Data directory | `%LOCALAPPDATA%\Eninotes` | `~/Library/Application Support/Eninotes` |
 | Quick capture hotkey | `Ctrl+Shift+Alt+N` | A `Cmd`-based combination |
 | `desktop_config()` | Escapes `\` | Check that paths with spaces inside `Eninotes.app/Contents/MacOS/` are quoted correctly (add a test) |
-| Packaging | `cargo-packager`, `formats = ["wix"]` only | Add `dmg`, sign with Developer ID Application, notarise in CI |
-| Updates | `latest.json` built by `packaging/make-latest-json.ps1` (PowerShell) | A macOS entry in `latest.json`; make the script cross-platform |
+| Packaging | `cargo-packager`, `formats = ["wix"]` only | Make `formats` per-OS: keep `wix` on Windows, use `app` and `dmg` on macOS. Sign with Developer ID Application, notarise in CI |
+| Updates | `latest.json` built by `packaging/make-latest-json.ps1` (PowerShell), only `windows-x86_64` with `format = 'wix'` | A macOS entry in `latest.json` with `format: "app"`, pointing to the updater-signed `.app.tar.gz` and its `.sig` (the updater cannot use the `.dmg`); make the script cross-platform |
 
 ## Phases
 
 1. **CI build.** A `macos-latest` GitHub Actions job running `cargo build` and `cargo test`. It shows what really fails.
 2. **Run on the Mac.** `cargo run` without packaging. Check the hotkey, the window and the Keychain.
 3. **Code port.** The changes in the table above, except packaging and updates.
-4. **Signed `.dmg`.** `eninotes-mcp` goes inside the same `.app` and is signed with the same identity. Certificates and the app-specific password live in GitHub secrets.
+4. **Signed `.dmg` and `.app.tar.gz`.** `eninotes-mcp` goes inside the same `.app` and is signed with the same identity. The `.dmg` is for the first install. The `.app.tar.gz`, signed with the updater key, is what the auto-updater downloads. Certificates and the app-specific password live in GitHub secrets.
 5. **Auto-update.** Last, because it is the most delicate part.
 
 ## Risks and things to verify on the Mac
@@ -53,7 +53,7 @@ A macOS build of `eninotes-desktop`, for personal use for now, with the Claude (
 - **Headless launch.** If Claude Code starts `eninotes-mcp` in the background, the Keychain prompt may not be shown and the read may fail.
 - **Clear error.** If access is denied, `eninotes-mcp` should say so explicitly (for example, "Keychain access denied: open Eninotes and choose Always Allow") instead of a generic "no key" error.
 - **Unsigned helper.** If `eninotes-mcp` is not signed inside the bundle, Gatekeeper will block it when Claude launches it.
-- **Updater.** `cargo-packager-updater` has its own signature, separate from Apple's. A broken `latest.json` entry would fail silently.
+- **Updater.** `cargo-packager-updater` has its own signature, separate from Apple's. It only accepts `app`, `appimage`, `nsis` and `wix` as formats, so the macOS entry must point to the `.app.tar.gz`, never to the `.dmg`. A broken `latest.json` entry would fail silently.
 
 ## Open question
 
