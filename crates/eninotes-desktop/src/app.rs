@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
+    time::Duration,
 };
 
 use eframe::egui::{Context, ThemePreference, Ui, ViewportCommand};
@@ -75,6 +76,8 @@ pub struct App {
     pub(crate) error: Option<String>,
     /// Absent where there is nothing to sync with, as in most tests.
     pub(crate) sync: Option<Box<dyn SyncService>>,
+    /// Whether the window had the focus, the last time it said.
+    focused: Option<bool>,
     /// Absent where no copies are wanted, as in most tests.
     backups: Option<Backups>,
     /// Absent where there is nothing to update, as in most tests.
@@ -84,6 +87,9 @@ pub struct App {
     /// The "Claude integration" screen, while on show.
     pub(crate) mcp: Option<mcp::Screen>,
 }
+
+/// The longest the app waits, while closing, for the last changes to go out.
+const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 /// How often the app looks for a newer version.
 const UPDATE_CHECK_EVERY: SignedDuration = SignedDuration::from_hours(24);
@@ -139,6 +145,7 @@ impl App {
             excerpts: HashMap::new(),
             error: None,
             sync: None,
+            focused: None,
             backups: None,
             updates: None,
             mcp_setup: None,
@@ -301,9 +308,28 @@ impl App {
         self.editor.as_ref().map(|e| e.id)
     }
 
-    /// Writes anything still unsaved; called when the app closes.
+    /// Writes anything still unsaved and sends what is queued; called when
+    /// the app closes. Without a connection it goes out on the next start.
     pub fn close(&mut self) {
         self.flush();
+        self.send_queued();
+    }
+
+    /// Whether closing has something to send: signed in, with changes queued.
+    fn has_queued(&mut self) -> bool {
+        if !self.sync.as_ref().is_some_and(|sync| sync.is_signed_in()) {
+            return false;
+        }
+        let queued = self.store.has_pending_changes();
+        self.report(queued).unwrap_or(false)
+    }
+
+    fn send_queued(&mut self) {
+        if self.has_queued()
+            && let Some(sync) = &self.sync
+        {
+            sync.flush(CLOSE_WAIT);
+        }
     }
 
     /// What eframe runs before every frame, and alone while minimised:
@@ -316,6 +342,7 @@ impl App {
         self.drop_stale_update_notice();
         capture::poll(self, ctx);
         self.guard_close(ctx);
+        self.notice_focus(ctx);
         self.poll_mcp();
         if self.sync.as_ref().is_some_and(|sync| sync.take_updates()) {
             // What arrived is not a local change: it must not trigger a round.
@@ -323,7 +350,21 @@ impl App {
         }
     }
 
-    /// Keeps the window open while closing would lose text.
+    /// Tells the sync when the window gets the focus back.
+    fn notice_focus(&mut self, ctx: &Context) {
+        let Some(focused) = ctx.input(|i| i.viewport().focused) else {
+            return;
+        };
+        if self.focused.replace(focused) == Some(false)
+            && focused
+            && let Some(sync) = &self.sync
+        {
+            sync.window_focused();
+        }
+    }
+
+    /// Keeps the window open while closing would lose text; otherwise hides it
+    /// at once if closing will wait for the sync.
     pub(crate) fn guard_close(&mut self, ctx: &Context) {
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
@@ -332,6 +373,11 @@ impl App {
         // Closing anyway gives up the note's text, not a capture typed since.
         let saved = self.close_anyway || self.flush();
         if saved && !capturing {
+            // `on_exit` waits for the sync to send what is queued; the window goes
+            // first so that it does not hang on screen meanwhile.
+            if self.has_queued() {
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            }
             return;
         }
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);

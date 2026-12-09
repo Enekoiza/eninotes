@@ -321,3 +321,45 @@ fn update_note_still_sends_from_the_current_revision() {
     test.store.update_note(note.id, "mía", "").unwrap();
     assert_eq!(pending_for(&test, note.id).base_rev, Some(2));
 }
+
+/// A notebook made, deleted and purged before it was ever sent: its queued
+/// change is left with no row behind it.
+fn orphan_a_change(test: &TestStore) {
+    test.settle_all();
+    let notebook = test.store.create_notebook("x").unwrap();
+    test.store.delete_notebook(notebook.id).unwrap();
+    test.store.empty_trash().unwrap();
+}
+
+#[test]
+fn a_live_change_queued_behind_one_purged_before_it_was_sent_is_seen() {
+    let test = TestStore::new();
+    orphan_a_change(&test);
+    test.store.create_note(test.inbox()).unwrap();
+
+    assert!(test.store.has_pending_changes().unwrap());
+}
+
+#[test]
+fn a_queue_left_with_only_rows_purged_before_they_were_sent_has_nothing_to_send() {
+    let test = TestStore::new();
+    orphan_a_change(&test);
+
+    assert!(!test.store.has_pending_changes().unwrap());
+}
+
+#[test]
+fn asking_whether_anything_is_queued_leaves_the_queue_as_it_was() {
+    let test = TestStore::new();
+    test.settle_all();
+    let note = test.store.create_note(test.inbox()).unwrap();
+    test.store.delete_note(note.id).unwrap();
+    assert!(test.store.has_pending_changes().unwrap());
+
+    test.store.empty_trash().unwrap();
+
+    assert!(matches!(
+        test.store.note_rev(note.id),
+        Err(eninotes_store::Error::NotFound)
+    ));
+}

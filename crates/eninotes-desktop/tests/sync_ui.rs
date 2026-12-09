@@ -1,12 +1,15 @@
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex, atomic::Ordering},
+    time::Duration,
+};
 
 use common::{
     TestStore,
-    ui::{UiTest, start, start_with},
+    ui::{UiTest, commands, request_close, start, start_with},
 };
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{Key, Modifiers, ViewportCommand, ViewportId};
 use egui_kittest::kittest::{NodeT, Queryable};
 use eninotes_desktop::{
     store::{Settled, Store},
@@ -22,6 +25,9 @@ struct Shared {
     signed_in: bool,
     sync_now: usize,
     local_changes: usize,
+    focused: usize,
+    /// How long each flush was allowed to take.
+    flushes: Vec<Duration>,
     sign_ins: Vec<SignIn>,
     sign_in_error: Option<fn() -> SignInError>,
     /// The outcome of the attempt that was started, until it is polled.
@@ -67,6 +73,12 @@ impl SyncService for Fake {
     }
     fn local_change(&self) {
         self.with(|s| s.local_changes += 1);
+    }
+    fn window_focused(&self) {
+        self.with(|s| s.focused += 1);
+    }
+    fn flush(&self, wait: Duration) {
+        self.with(|s| s.flushes.push(wait));
     }
     fn sign_in(&mut self, request: &SignIn) {
         self.with(|s| {
@@ -741,4 +753,179 @@ fn the_first_download_shows_how_far_it_has_got() {
     let ui = app_with(&fake);
 
     assert!(ui.query_by_label(&strings::downloading(1500)).is_some());
+}
+
+/// What the window says about having the focus, then one frame.
+fn set_focus(ui: &mut UiTest, focused: bool) {
+    ui.input_mut()
+        .viewports
+        .entry(ViewportId::ROOT)
+        .or_default()
+        .focused = Some(focused);
+    ui.step();
+}
+
+#[test]
+fn coming_back_to_the_window_tells_the_sync() {
+    let fake = Fake::signed_in(Status::Synced);
+    let mut ui = app_with(&fake);
+    set_focus(&mut ui, false);
+
+    set_focus(&mut ui, true);
+
+    assert_eq!(fake.with(|s| s.focused), 1);
+}
+
+#[test]
+fn staying_focused_or_leaving_tells_the_sync_nothing() {
+    let fake = Fake::signed_in(Status::Synced);
+    let mut ui = app_with(&fake);
+    // The window opens with the focus: the sync has just started by itself.
+    set_focus(&mut ui, true);
+    set_focus(&mut ui, true);
+    set_focus(&mut ui, false);
+    set_focus(&mut ui, false);
+
+    assert_eq!(fake.with(|s| s.focused), 0);
+}
+
+/// An app on an Inbox with the note "local", and a second connection to it.
+fn app_with_a_note(fake: &Fake, sent: bool) -> (UiTest, Store) {
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    test.note(inbox, "local", "");
+    let other = Store::open(&test.dir.path().join("eninotes.db")).unwrap();
+    if sent {
+        settle_all(&other);
+    }
+    (app_on(test, fake), other)
+}
+
+#[test]
+fn closing_with_unsent_changes_sends_them_first() {
+    let fake = Fake::signed_in(Status::Synced);
+    let (mut ui, _other) = app_with_a_note(&fake, false);
+
+    ui.state_mut().close();
+
+    assert_eq!(fake.with(|s| s.flushes.clone()), [Duration::from_secs(3)]);
+}
+
+#[test]
+fn closing_saves_the_open_text_before_sending_it() {
+    let fake = Fake::signed_in(Status::Synced);
+    let (mut ui, other) = app_with_a_note(&fake, true);
+    ui.get_by_label("local").click();
+    ui.run();
+    ui.get_by_label(strings::BODY_FIELD).focus();
+    ui.step();
+    ui.get_by_label(strings::BODY_FIELD).type_text("tecleado");
+    ui.step();
+    assert!(other.pending_changes(200).unwrap().is_empty());
+
+    ui.state_mut().close();
+
+    assert!(!other.pending_changes(200).unwrap().is_empty());
+    assert_eq!(fake.with(|s| s.flushes.len()), 1);
+}
+
+#[test]
+fn closing_with_nothing_to_send_does_not_wait() {
+    let fake = Fake::signed_in(Status::Synced);
+    let (mut ui, _other) = app_with_a_note(&fake, true);
+
+    ui.state_mut().close();
+
+    assert!(fake.with(|s| s.flushes.is_empty()));
+}
+
+#[test]
+fn closing_without_a_session_does_not_wait() {
+    let fake = Fake::default();
+    let (mut ui, _other) = app_with_a_note(&fake, false);
+
+    ui.state_mut().close();
+
+    assert!(fake.with(|s| s.flushes.is_empty()));
+}
+
+#[test]
+fn closing_with_unsent_changes_hides_the_window_first() {
+    let fake = Fake::signed_in(Status::Synced);
+    let (mut ui, _other) = app_with_a_note(&fake, false);
+
+    request_close(&mut ui);
+
+    let asked = commands(&ui);
+    assert!(asked.contains(&ViewportCommand::Visible(false)));
+    assert!(!asked.contains(&ViewportCommand::CancelClose));
+}
+
+#[test]
+fn closing_with_nothing_to_send_keeps_the_window_until_it_ends() {
+    let fake = Fake::signed_in(Status::Synced);
+    let (mut ui, _other) = app_with_a_note(&fake, true);
+
+    request_close(&mut ui);
+
+    assert!(!commands(&ui).contains(&ViewportCommand::Visible(false)));
+}
+
+/// In the second connection: a notebook made, deleted and purged before it was
+/// ever sent, which leaves a queued change with no row behind it.
+fn orphan_a_change(other: &Store) {
+    let notebook = other.create_notebook("x").unwrap();
+    other.delete_notebook(notebook.id).unwrap();
+    other.empty_trash().unwrap();
+}
+
+#[test]
+fn closing_hides_the_window_even_behind_a_change_purged_before_it_was_sent() {
+    let fake = Fake::signed_in(Status::Synced);
+    let (mut ui, other) = app_with_a_note(&fake, true);
+    orphan_a_change(&other);
+    let inbox = other
+        .notebooks()
+        .unwrap()
+        .into_iter()
+        .find(|n| n.is_default)
+        .unwrap();
+    other.create_note(inbox.id).unwrap();
+
+    request_close(&mut ui);
+
+    assert!(commands(&ui).contains(&ViewportCommand::Visible(false)));
+}
+
+#[test]
+fn closing_with_only_purged_unsent_changes_keeps_the_window() {
+    let fake = Fake::signed_in(Status::Synced);
+    let (mut ui, other) = app_with_a_note(&fake, true);
+    orphan_a_change(&other);
+
+    request_close(&mut ui);
+
+    assert!(!commands(&ui).contains(&ViewportCommand::Visible(false)));
+    ui.state_mut().close();
+    assert!(fake.with(|s| s.flushes.is_empty()));
+}
+
+#[test]
+fn a_close_held_back_by_a_capture_does_not_hide_the_window() {
+    let fake = Fake::signed_in(Status::Synced);
+    let (mut ui, _other) = app_with_a_note(&fake, false);
+    ui.state().capture_signal().store(true, Ordering::SeqCst);
+    ui.step();
+    ui.run();
+    ui.get_by_label(strings::CAPTURE_BODY_FIELD).focus();
+    ui.step();
+    ui.get_by_label(strings::CAPTURE_BODY_FIELD)
+        .type_text("idea");
+    ui.step();
+
+    request_close(&mut ui);
+
+    let asked = commands(&ui);
+    assert!(asked.contains(&ViewportCommand::CancelClose));
+    assert!(!asked.contains(&ViewportCommand::Visible(false)));
 }

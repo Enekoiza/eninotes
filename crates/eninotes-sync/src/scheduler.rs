@@ -1,6 +1,6 @@
 //! When to sync (FR-SY-02, FR-SY-05): on start, every interval, a short while
-//! after the last local change, and on request. One background thread runs
-//! the rounds, one at a time.
+//! after the last local change, when the window gets the focus back, and on
+//! request. One background thread runs the rounds, one at a time.
 
 use std::{
     sync::{
@@ -29,6 +29,8 @@ pub struct Timing {
     pub interval: Duration,
     /// How long after the last local change a round starts.
     pub debounce: Duration,
+    /// The least time between a round and the one the focus brings.
+    pub focus_gap: Duration,
 }
 
 impl Default for Timing {
@@ -36,6 +38,7 @@ impl Default for Timing {
         Self {
             interval: Duration::from_secs(60),
             debounce: Duration::from_secs(2),
+            focus_gap: Duration::from_secs(5),
         }
     }
 }
@@ -44,7 +47,10 @@ type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
 
 enum Command<S> {
     LocalChange,
+    Focused,
     SyncNow,
+    /// A round now; the sender is dropped once there is nothing to wait for.
+    Flush(Sender<()>),
     Resume,
     /// Something else that needs what the rounds use.
     Run(Job<S>),
@@ -86,6 +92,7 @@ impl<S: Send + 'static> Scheduler<S> {
             .spawn(move || {
                 let mut next_round = Some(Instant::now());
                 let mut quiet_until: Option<Instant> = None;
+                let mut last_round: Option<Instant> = None;
                 let mut paused = false;
                 loop {
                     let due = [next_round, quiet_until].into_iter().flatten().min();
@@ -96,12 +103,27 @@ impl<S: Send + 'static> Scheduler<S> {
                         _ => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
                     };
                     let mut now_round = false;
+                    // Dropped at the end of this turn, which releases `flush`.
+                    let mut _flushing: Option<Sender<()>> = None;
                     match heard {
                         Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                         Ok(Command::LocalChange) => {
                             quiet_until = Some(Instant::now() + timing.debounce);
                         }
+                        // Brought forward, never dropped: the server may have
+                        // changed since the round that just ended.
+                        // Before the first round there is nothing to bring
+                        // forward: it is due already.
+                        Ok(Command::Focused) => {
+                            if let Some(last) = last_round {
+                                next_round = next_round.min(Some(last + timing.focus_gap));
+                            }
+                        }
                         Ok(Command::SyncNow) => now_round = true,
+                        Ok(Command::Flush(done)) => {
+                            _flushing = Some(done);
+                            now_round = true;
+                        }
                         Ok(Command::Resume) => {
                             paused = false;
                             now_round = true;
@@ -120,7 +142,9 @@ impl<S: Send + 'static> Scheduler<S> {
                             paused = true;
                         }
                         *shared.lock().expect("not poisoned") = new_status.clone();
-                        next_round = Some(Instant::now() + timing.interval);
+                        let ended = Instant::now();
+                        last_round = Some(ended);
+                        next_round = Some(ended + timing.interval);
                         quiet_until = None;
                         on_round(&new_status, done);
                     }
@@ -139,9 +163,25 @@ impl<S: Send + 'static> Scheduler<S> {
         self.commands.send(Command::LocalChange).ok();
     }
 
+    /// The user is back: a round follows, no sooner than `focus_gap` after
+    /// the last one.
+    pub fn focused(&self) {
+        self.commands.send(Command::Focused).ok();
+    }
+
     /// A round now (FR-SY-05).
     pub fn sync_now(&self) {
         self.commands.send(Command::SyncNow).ok();
+    }
+
+    /// A round now, waiting no longer than `wait` for it to end. While signed
+    /// out there is no round and no wait.
+    pub fn flush(&self, wait: Duration) {
+        let (done, finished) = mpsc::channel();
+        if self.commands.send(Command::Flush(done)).is_ok() {
+            // Nothing is ever sent: the call ends when the sender is dropped.
+            finished.recv_timeout(wait).ok();
+        }
     }
 
     /// Runs `job` on the sync thread, between rounds, so that what the rounds
