@@ -29,14 +29,16 @@ A macOS build of `eninotes-desktop`, for personal use for now, with the Claude (
 
 | Area | Today | Needed |
 |---|---|---|
-| Credentials (`eninotes-sync`) | `keyring` only under `cfg(windows)`; elsewhere `MemoryCredentials`, so the session is not remembered | Use `keyring` on every platform (Keychain on macOS) |
+| Credentials (`eninotes-sync`, `eninotes-desktop/src/sync.rs`) | `keyring` is under `[target.'cfg(windows)'.dependencies]`; `WindowsCredentials` and `WindowsMcpKeys` live in a `cfg(windows)` module (`eninotes-sync/src/lib.rs`); `type Credentials` and `credentials()` in `sync.rs` pick `MemoryCredentials` elsewhere, so the session is not remembered | Make the dependency and the module cross-platform (keyring 4.2.0 already brings the Keychain store on macOS) and drop the `cfg(windows)` in `sync.rs` |
 | MCP key (`eninotes-mcp/src/main.rs`) | `connection()` returns an error outside Windows | Read the key from the Keychain |
-| `offer_mcp` (`eninotes-desktop/src/main.rs`) | Disabled outside Windows, expects `eninotes-mcp.exe` | Enable it, binary name without `.exe` |
+| `offer_mcp` (`eninotes-desktop/src/main.rs`) | Disabled outside Windows (including the `WindowsMcpKeys` import), expects `eninotes-mcp.exe` | Enable it, binary name without `.exe` |
 | Data directory | `%LOCALAPPDATA%\Eninotes` | `~/Library/Application Support/Eninotes` |
 | Quick capture hotkey | `Ctrl+Shift+Alt+N` | A `Cmd`-based combination |
-| `desktop_config()` | Escapes `\` | Check that paths with spaces inside `Eninotes.app/Contents/MacOS/` are quoted correctly (add a test) |
-| Packaging | `cargo-packager`, `formats = ["wix"]` only | Make `formats` per-OS: keep `wix` on Windows, use `app` and `dmg` on macOS. Sign with Developer ID Application, notarise in CI |
-| Updates | `latest.json` built by `packaging/make-latest-json.ps1` (PowerShell), only `windows-x86_64` with `format = 'wix'` | A macOS entry in `latest.json` with `format: "app"`, pointing to the updater-signed `.app.tar.gz` and its `.sig` (the updater cannot use the `.dmg`); make the script cross-platform |
+| Windows-only text | `strings.rs` names `Ctrl` shortcuts and the "Administrador de credenciales de Windows"; `eninotes-mcp/src/main.rs` mentions the Credential Manager | Per-OS wording (`Cmd`, Keychain) |
+| `claude mcp add` command (`ui/mcp.rs`) | Wraps the path in `"…"`; `desktop_config()` already escapes `\` and `"` for JSON, where spaces need nothing | `/Applications/Eninotes.app/Contents/MacOS/eninotes-mcp` has no spaces; check on the Mac that the copied command still works if the app is installed in a folder with spaces |
+| Packaging | `cargo-packager`, `formats = ["wix"]` only, `icons = ["assets/icon.ico"]` only | Make `formats` per-OS: keep `wix` on Windows, use `app` and `dmg` on macOS. Add a macOS icon (`assets/icon.icns` or PNGs) to `icons`. Sign with Developer ID Application, notarise in CI |
+| Updates | `latest.json` built by `packaging/make-latest-json.ps1` (PowerShell) in a `windows-latest`-only release job, only `windows-x86_64` with `format = 'wix'` | A `macos-aarch64` (or `macos-x86_64`) entry with `format: "app"`, pointing to the updater-signed `.app.tar.gz` and its `.sig` (the updater cannot use the `.dmg`). The key is `{target}-{arch}` with target `macos`, not the README's `darwin-*`; a wrong key gives `TargetNotFound`, which is only logged. A final release job merges the Windows and macOS entries into one `latest.json` |
+| Restart after update (`update.rs`) | On Windows the process ends once the MSI starts; on macOS `install` only swaps the bundle and returns `Ok(())`, so the old binary keeps running and the state stays `Installing` | After `update.install` succeeds on macOS, relaunch with `open -n` on the `.app` and exit |
 
 ## Phases
 
@@ -44,11 +46,11 @@ A macOS build of `eninotes-desktop`, for personal use for now, with the Claude (
 2. **Run on the Mac.** `cargo run` without packaging. Check the hotkey, the window and the Keychain.
 3. **Code port.** The changes in the table above, except packaging and updates.
 4. **Signed `.dmg` and `.app.tar.gz`.** `eninotes-mcp` goes inside the same `.app` and is signed with the same identity. The `.dmg` is for the first install. The `.app.tar.gz`, signed with the updater key, is what the auto-updater downloads. Certificates and the app-specific password live in GitHub secrets.
-5. **Auto-update.** Last, because it is the most delicate part.
+5. **Auto-update.** Last, because it is the most delicate part. Includes the relaunch after install and the job that merges both platforms into one `latest.json`.
 
 ## Risks and things to verify on the Mac
 
-- **Accessibility permission.** macOS asks for it for global hotkeys. Without it the quick capture fails silently. Add an in-app notice that detects it and guides the user.
+- **Hotkey permission.** `global-hotkey` registers non-media keys with Carbon `RegisterEventHotKey`, which needs no Accessibility permission (only media keys use an event tap). Check on the Mac that the `Cmd` combination works without any prompt.
 - **Keychain prompt.** It should not reappear after updates as long as both binaries are signed with the same Developer ID. This is an assumption, not yet verified.
 - **Headless launch.** If Claude Code starts `eninotes-mcp` in the background, the Keychain prompt may not be shown and the read may fail.
 - **Clear error.** If access is denied, `eninotes-mcp` should say so explicitly (for example, "Keychain access denied: open Eninotes and choose Always Allow") instead of a generic "no key" error.
