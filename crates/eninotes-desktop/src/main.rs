@@ -8,6 +8,7 @@ use eninotes_desktop::{
     logging, strings,
     sync::LiveSync,
     update::{LiveUpdates, release_config},
+    window::repaint_of,
 };
 #[cfg(windows)]
 use eninotes_sync::{MCP_KEY_SERVICE, WindowsMcpKeys};
@@ -32,8 +33,8 @@ fn main() -> eframe::Result {
         strings::WINDOW_TITLE,
         options,
         Box::new(move |cc| {
-            app.enable_hotkey(&cc.egui_ctx);
-            let sync = LiveSync::start(database, cc.egui_ctx.clone());
+            app.enable_hotkey(repaint_of(&cc.egui_ctx));
+            let sync = LiveSync::start(database, repaint_of(&cc.egui_ctx));
             let app = app.with_sync(Box::new(sync));
             let app = offer_mcp(app);
             // A development build would offer the published installer over itself.
@@ -43,7 +44,8 @@ fn main() -> eframe::Result {
                 let version = env!("CARGO_PKG_VERSION")
                     .parse()
                     .expect("the package version is valid");
-                let updates = LiveUpdates::start(release_config(), version, cc.egui_ctx.clone());
+                let updates =
+                    LiveUpdates::start(release_config(), version, repaint_of(&cc.egui_ctx));
                 app.with_updates(Box::new(updates), Box::new(Timestamp::now))
             };
             Ok(Box::new(app))

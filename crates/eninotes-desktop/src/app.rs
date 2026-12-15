@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use eframe::egui::{Context, ThemePreference, Ui, ViewportCommand};
+use eframe::egui::{Context, Ui};
 use egui_commonmark::CommonMarkCache;
 use eninotes_core::{
     board::Board,
@@ -24,6 +24,7 @@ use crate::{
     store::{Error, Result, SearchHit, Store, Trash},
     strings,
     sync::{DeviceRequest, SignIn, SignInError, SyncService},
+    theme::Theme,
     transfer,
     ui::{
         capture::{self, Capture},
@@ -32,6 +33,7 @@ use crate::{
         settings,
     },
     update::{UpdateService, UpdateState},
+    window::{Repaint, Window},
 };
 
 const EXCERPT_LINES: usize = 4;
@@ -51,7 +53,7 @@ pub struct App {
     pub(crate) hits: Vec<SearchHit>,
     /// Loaded while the trash is on screen.
     pub(crate) trash: Option<Trash>,
-    pub(crate) theme: ThemePreference,
+    pub(crate) theme: Theme,
     /// Asks for a folder; the system dialog unless a test replaces it.
     folder_picker: Box<dyn Fn() -> Option<PathBuf>>,
     /// The outcome of the last export or import.
@@ -117,7 +119,7 @@ impl App {
             .id;
         let board = Board::new(store.notes(inbox)?);
         let counts = store.note_counts()?;
-        let theme = settings::theme_from(store.setting(THEME_KEY)?.as_deref());
+        let theme = Theme::from_stored(store.setting(THEME_KEY)?.as_deref());
         let capture = Capture::restored(&store)?;
         Ok(Self {
             store,
@@ -334,15 +336,15 @@ impl App {
 
     /// What eframe runs before every frame, and alone while minimised:
     /// due saves, the capture hotkey and the close guard.
-    pub fn tick(&mut self, ctx: &Context) {
-        editor::autosave(self, ctx);
+    pub fn tick(&mut self, window: &dyn Window) {
+        editor::autosave(self, window);
         self.back_up();
         self.check_for_updates();
         self.finish_update();
         self.drop_stale_update_notice();
-        capture::poll(self, ctx);
-        self.guard_close(ctx);
-        self.notice_focus(ctx);
+        capture::poll(self, window);
+        self.guard_close(window);
+        self.notice_focus(window);
         self.poll_mcp();
         if self.sync.as_ref().is_some_and(|sync| sync.take_updates()) {
             // What arrived is not a local change: it must not trigger a round.
@@ -351,8 +353,8 @@ impl App {
     }
 
     /// Tells the sync when the window gets the focus back.
-    fn notice_focus(&mut self, ctx: &Context) {
-        let Some(focused) = ctx.input(|i| i.viewport().focused) else {
+    fn notice_focus(&mut self, window: &dyn Window) {
+        let Some(focused) = window.focused() else {
             return;
         };
         if self.focused.replace(focused) == Some(false)
@@ -365,8 +367,8 @@ impl App {
 
     /// Keeps the window open while closing would lose text; otherwise hides it
     /// at once if closing will wait for the sync.
-    pub(crate) fn guard_close(&mut self, ctx: &Context) {
-        if !ctx.input(|i| i.viewport().close_requested()) {
+    pub(crate) fn guard_close(&mut self, window: &dyn Window) {
+        if !window.close_requested() {
             return;
         }
         let capturing = self.capture.as_ref().is_some_and(Capture::has_text);
@@ -376,11 +378,11 @@ impl App {
             // `on_exit` waits for the sync to send what is queued; the window goes
             // first so that it does not hang on screen meanwhile.
             if self.has_queued() {
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                window.set_visible(false);
             }
             return;
         }
-        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        window.cancel_close();
         if let Some(capture) = self.capture.as_mut().filter(|c| c.has_text()) {
             capture.highlight_buttons();
         }
@@ -389,16 +391,16 @@ impl App {
             self.dialog = Some(Dialog::CloseUnsaved);
         }
         // Minimised, nothing would be drawn to answer.
-        if ctx.input(|i| i.viewport().minimized) == Some(true) {
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        if window.minimised() == Some(true) {
+            window.set_minimised(false);
         }
-        ctx.send_viewport_cmd(ViewportCommand::Focus);
-        ctx.request_repaint();
+        window.focus();
+        window.request_repaint();
     }
 
-    pub(crate) fn set_theme(&mut self, theme: ThemePreference, stored: &str) {
+    pub(crate) fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
-        let saved = self.store.set_setting(THEME_KEY, stored);
+        let saved = self.store.set_setting(THEME_KEY, theme.stored());
         self.report(saved);
     }
 
@@ -443,8 +445,8 @@ impl App {
     }
 
     /// Listens for Ctrl+Shift+Alt+N for as long as the app lives.
-    pub fn enable_hotkey(&mut self, ctx: &Context) {
-        match hotkey::register(ctx.clone(), self.capture_signal()) {
+    pub fn enable_hotkey(&mut self, repaint: Repaint) {
+        match hotkey::register(repaint, self.capture_signal()) {
             Ok(manager) => self.hotkey = Some(manager),
             Err(e) => {
                 // The detail is for whoever reads the error output.
@@ -480,8 +482,9 @@ impl App {
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
-        if ui.ctx().options(|o| o.theme_preference) != self.theme {
-            ui.ctx().set_theme(self.theme);
+        let theme = settings::preference(self.theme);
+        if ui.ctx().options(|o| o.theme_preference) != theme {
+            ui.ctx().set_theme(theme);
         }
         crate::ui::show(self, ui);
     }

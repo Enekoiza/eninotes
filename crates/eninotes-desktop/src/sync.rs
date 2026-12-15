@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use eframe::egui::Context;
+use crate::window::Repaint;
 use eninotes_proto::{DeviceInfo, LoginRequest, McpActivity, McpSettings, McpStatus};
 use eninotes_store::Store;
 #[cfg(windows)]
@@ -146,7 +146,7 @@ struct Attempt {
 /// connection to it.
 pub struct LiveSync {
     path: PathBuf,
-    context: Context,
+    context: Repaint,
     updates: Arc<AtomicBool>,
     downloading: Arc<Mutex<Option<usize>>>,
     scheduler: Option<Scheduler<SessionEngine>>,
@@ -166,7 +166,7 @@ pub struct LiveSync {
 
 impl LiveSync {
     /// Picks up where the last run left off, if the device was signed in.
-    pub fn start(path: PathBuf, context: Context) -> Self {
+    pub fn start(path: PathBuf, context: Repaint) -> Self {
         let mut live = Self {
             path,
             context,

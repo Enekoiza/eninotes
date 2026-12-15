@@ -6,6 +6,8 @@ mod mcp;
 pub use eninotes_store as store;
 pub mod strings;
 pub mod sync;
+pub mod theme;
 pub mod transfer;
 mod ui;
 pub mod update;
+pub mod window;
