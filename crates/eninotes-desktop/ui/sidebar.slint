@@ -1,0 +1,61 @@
+import { Tokens } from "tokens.slint";
+import { NotebookRow, Labels } from "models.slint";
+
+export component Sidebar {
+    in property <Labels> labels;
+    in property <[NotebookRow]> notebooks;
+    callback select(int);
+
+    VerticalLayout {
+        spacing: 24px;
+        Text {
+            text: root.labels.brand;
+            color: Tokens.accent;
+            font-size: 24px;
+            font-weight: 800;
+            height: 48px;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            spacing: 4px;
+            alignment: start;
+            for row[index] in root.notebooks: Rectangle {
+                height: Tokens.control-height;
+                border-radius: Tokens.radius-button;
+                background: row.selected ? Tokens.accent : (touch.has-hover ? Tokens.accent-soft : transparent);
+                accessible-role: button;
+                accessible-label: row.name;
+                accessible-checked: row.selected;
+                accessible-action-default => { root.select(index); }
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 12px;
+                    Rectangle {
+                        width: 10px;
+                        height: 10px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 5px;
+                        background: row.colour;
+                    }
+                    Text {
+                        text: row.name;
+                        color: row.selected ? Tokens.on-accent : Tokens.text;
+                        font-size: 16px;
+                        font-weight: row.selected ? 700 : 500;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: row.count;
+                        color: row.selected ? Tokens.on-accent : Tokens.muted;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+                touch := TouchArea { clicked => { root.select(index); } }
+            }
+        }
+    }
+}

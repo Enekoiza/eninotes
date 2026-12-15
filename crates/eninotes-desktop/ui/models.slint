@@ -1,0 +1,30 @@
+export struct NotebookRow {
+    name: string,
+    count: int,
+    selected: bool,
+    colour: color,
+}
+
+export struct CardRow {
+    title: string,
+    excerpt: string,
+    date: string,
+    selected: bool,
+    from-claude: bool,
+}
+
+// Every text of the window, which the app takes from `strings`.
+export struct Labels {
+    window-title: string,
+    brand: string,
+    search: string,
+    new-note: string,
+    new-notebook: string,
+    edit: string,
+    preview: string,
+    select-a-note: string,
+    title-field: string,
+    body-field: string,
+    claude: string,
+    empty-board: string,
+}

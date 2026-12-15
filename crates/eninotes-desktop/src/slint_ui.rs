@@ -1,0 +1,363 @@
+//! The window drawn with Slint: a view of the state of [`App`], redrawn after
+//! each change, and the callbacks that change it.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use eninotes_core::note::{MAX_BODY_BYTES, MAX_TITLE_CHARS};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+
+use crate::{
+    app::App,
+    strings,
+    ui::editor::{Editor, Tab},
+    window::{Repaint, Window},
+};
+
+slint::include_modules!();
+
+/// How often the app does what runs between frames: due saves, the hotkey...
+const TICK: Duration = Duration::from_millis(100);
+
+/// The clock and the window state the app asks about.
+struct SlintWindow {
+    started: Instant,
+    window: slint::Weak<MainWindow>,
+    close_cancelled: Cell<bool>,
+    closing: Cell<bool>,
+}
+
+impl SlintWindow {
+    fn with_window(&self, then: impl FnOnce(&MainWindow)) {
+        if let Some(window) = self.window.upgrade() {
+            then(&window);
+        }
+    }
+}
+
+impl Window for SlintWindow {
+    fn time(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
+    /// Slint does not tell the app when the window gets the focus back.
+    fn focused(&self) -> Option<bool> {
+        None
+    }
+
+    fn close_requested(&self) -> bool {
+        self.closing.get()
+    }
+
+    fn minimised(&self) -> Option<bool> {
+        self.window
+            .upgrade()
+            .map(|window| window.window().is_minimized())
+    }
+
+    fn set_visible(&self, visible: bool) {
+        self.with_window(|window| {
+            let _ = if visible {
+                window.show()
+            } else {
+                window.hide()
+            };
+        });
+    }
+
+    fn set_minimised(&self, minimised: bool) {
+        self.with_window(|window| window.window().set_minimized(minimised));
+    }
+
+    fn cancel_close(&self) {
+        self.close_cancelled.set(true);
+    }
+
+    fn focus(&self) {
+        self.with_window(|window| {
+            let _ = window.show();
+        });
+    }
+
+    fn request_repaint(&self) {}
+
+    fn request_repaint_after(&self, _wait: Duration) {}
+}
+
+/// The Slint window and the app it shows.
+pub struct SlintApp {
+    window: MainWindow,
+    view: Rc<View>,
+}
+
+/// What the callbacks hold on to. The window is weak: it owns the callbacks.
+struct View {
+    app: RefCell<App>,
+    window: slint::Weak<MainWindow>,
+    clock: SlintWindow,
+}
+
+impl SlintApp {
+    pub fn new(app: App) -> Result<Self, slint::PlatformError> {
+        let window = MainWindow::new()?;
+        let view = Rc::new(View {
+            app: RefCell::new(app),
+            window: window.as_weak(),
+            clock: SlintWindow {
+                started: Instant::now(),
+                window: window.as_weak(),
+                close_cancelled: Cell::new(false),
+                closing: Cell::new(false),
+            },
+        });
+        window.set_labels(labels());
+        connect(&window, &view);
+        view.render();
+        Ok(Self { window, view })
+    }
+
+    pub fn window(&self) -> &MainWindow {
+        &self.window
+    }
+
+    /// Wakes the window from another thread, as the sync does.
+    pub fn repaint(&self) -> Repaint {
+        // The timer shows what changed; there is nothing to ask of the loop.
+        Repaint::new(|| {})
+    }
+
+    /// What the app does between frames, then shows what came of it.
+    pub fn tick(&self) {
+        self.view.tick();
+    }
+
+    /// Shows the window until it is closed.
+    pub fn run(self) -> Result<(), slint::PlatformError> {
+        let timer = slint::Timer::default();
+        let view = self.view.clone();
+        timer.start(slint::TimerMode::Repeated, TICK, move || view.tick());
+        self.window.run()?;
+        self.view.app.borrow_mut().close();
+        Ok(())
+    }
+
+    /// Reads the state of the app into the window.
+    pub fn render(&self) {
+        self.view.render();
+    }
+
+    /// Runs `action` on the app, as a callback of the window would.
+    pub fn change(&self, action: impl FnOnce(&mut App)) {
+        self.view.change(action);
+    }
+}
+
+impl View {
+    fn tick(&self) {
+        self.app.borrow_mut().tick(&self.clock);
+        self.render();
+    }
+
+    fn change(&self, action: impl FnOnce(&mut App)) {
+        action(&mut self.app.borrow_mut());
+        self.render();
+    }
+
+    /// Records that the open note was typed in.
+    fn typed(&self, action: impl FnOnce(&mut Editor)) {
+        let now = self.clock.time();
+        self.change(|app| {
+            if let Some(editor) = app.editor.as_mut() {
+                action(editor);
+                let since = editor.unsaved.map_or(now, |(since, _)| since);
+                editor.unsaved = Some((since, now));
+            }
+        });
+    }
+
+    fn render(&self) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let mut app = self.app.borrow_mut();
+        let notebooks: Vec<NotebookRow> = app
+            .notebooks
+            .iter()
+            .map(|notebook| NotebookRow {
+                name: notebook.name.as_str().into(),
+                count: app.counts.get(&notebook.id).copied().unwrap_or(0) as i32,
+                selected: notebook.id == app.notebook,
+                colour: notebook
+                    .color
+                    .as_deref()
+                    .and_then(colour)
+                    .unwrap_or(slint::Color::from_argb_u8(0, 0, 0, 0)),
+            })
+            .collect();
+        let heading = app
+            .notebooks
+            .iter()
+            .find(|notebook| notebook.id == app.notebook)
+            .map_or_else(String::new, |notebook| notebook.name.clone());
+        let selected = app.selected();
+        let zone = app.time_zone.clone();
+        let mut cards = Vec::new();
+        for index in 0..app.board.notes().len() {
+            let (note, excerpt) = app.card(index);
+            let title = if note.title.is_empty() {
+                strings::UNTITLED
+            } else {
+                note.title.as_str()
+            };
+            cards.push(CardRow {
+                title: title.into(),
+                excerpt: excerpt.into(),
+                date: strings::date_time(&note.updated_at, &zone).into(),
+                selected: selected == Some(note.id),
+                from_claude: note.from_mcp,
+            });
+        }
+        if let Some(model) = rows_if_changed(window.get_notebooks(), notebooks) {
+            window.set_notebooks(model);
+        }
+        if let Some(model) = rows_if_changed(window.get_cards(), cards) {
+            window.set_cards(model);
+        }
+        window.set_heading(heading.into());
+        if window.get_query() != app.query.as_str() {
+            window.set_query(app.query.as_str().into());
+        }
+        window.set_preview(app.tab == Tab::Preview);
+        match app.editor.as_ref() {
+            Some(editor) => {
+                window.set_note_open(true);
+                if window.get_note_title() != editor.title.as_str() {
+                    window.set_note_title(editor.title.as_str().into());
+                }
+                if window.get_note_body() != editor.body.as_str() {
+                    window.set_note_body(editor.body.as_str().into());
+                }
+                window.set_preview_text(markdown(&editor.body));
+            }
+            None => window.set_note_open(false),
+        }
+    }
+}
+
+fn connect(window: &MainWindow, view: &Rc<View>) {
+    let this = view.clone();
+    window.on_select_notebook(move |index| {
+        this.change(|app| {
+            if let Some(id) = app.notebooks.get(index as usize).map(|n| n.id) {
+                app.select_notebook(id);
+            }
+        });
+    });
+    let this = view.clone();
+    window.on_open_card(move |index| {
+        this.change(|app| {
+            if let Some(id) = app.board.notes().get(index as usize).map(|n| n.id) {
+                app.open(id);
+            }
+        });
+    });
+    let this = view.clone();
+    window.on_new_note(move || this.change(App::new_note));
+    let this = view.clone();
+    window.on_query_edited(move |text| {
+        this.change(|app| {
+            app.query = text.to_string();
+            app.search_changed();
+        });
+    });
+    let this = view.clone();
+    window.on_title_edited(move |text| {
+        this.typed(|editor| editor.title = text.chars().take(MAX_TITLE_CHARS).collect());
+    });
+    let this = view.clone();
+    window.on_body_edited(move |text| {
+        if text.len() <= MAX_BODY_BYTES {
+            this.typed(|editor| editor.body = text.to_string());
+        } else {
+            // What does not fit is not taken: the field shows the note again.
+            this.render();
+        }
+    });
+    let this = view.clone();
+    window.on_show_preview(move |on| {
+        this.change(|app| app.tab = if on { Tab::Preview } else { Tab::Edit });
+    });
+    let this = view.clone();
+    window.window().on_close_requested(move || {
+        this.clock.closing.set(true);
+        this.clock.close_cancelled.set(false);
+        this.app.borrow_mut().guard_close(&this.clock);
+        this.clock.closing.set(false);
+        this.render();
+        if this.clock.close_cancelled.get() {
+            slint::CloseRequestResponse::KeepWindowShown
+        } else {
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+}
+
+/// A model with `rows`, or nothing if what is shown already is those.
+fn rows_if_changed<T: Clone + PartialEq + 'static>(
+    shown: ModelRc<T>,
+    rows: Vec<T>,
+) -> Option<ModelRc<T>> {
+    let unchanged = shown.row_count() == rows.len()
+        && rows
+            .iter()
+            .enumerate()
+            .all(|(i, row)| shown.row_data(i).as_ref() == Some(row));
+    (!unchanged).then(|| ModelRc::new(VecModel::from(rows)))
+}
+
+/// `#RRGGBB`.
+fn colour(hex: &str) -> Option<slint::Color> {
+    let digits = hex.strip_prefix('#').filter(|d| d.len() == 6)?;
+    let value = u32::from_str_radix(digits, 16).ok()?;
+    Some(slint::Color::from_rgb_u8(
+        (value >> 16) as u8,
+        (value >> 8) as u8,
+        value as u8,
+    ))
+}
+
+/// The Markdown of a note. Slint has no headings, so they are made bold.
+fn markdown(body: &str) -> slint::StyledText {
+    let source: String = body
+        .lines()
+        .map(|line| match line.trim_start_matches('#') {
+            rest if rest.len() < line.len() && rest.starts_with(' ') => {
+                format!("**{}**", rest.trim())
+            }
+            _ => line.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    slint::StyledText::from_markdown(&source)
+        .unwrap_or_else(|_| slint::StyledText::from_plain_text(body))
+}
+
+fn labels() -> Labels {
+    Labels {
+        window_title: strings::WINDOW_TITLE.into(),
+        brand: strings::WINDOW_TITLE.into(),
+        search: strings::SEARCH.into(),
+        new_note: strings::NEW_NOTE.into(),
+        new_notebook: strings::NEW_NOTEBOOK.into(),
+        edit: strings::EDIT.into(),
+        preview: strings::PREVIEW.into(),
+        select_a_note: strings::SELECT_A_NOTE.into(),
+        title_field: strings::TITLE_FIELD.into(),
+        body_field: strings::BODY_FIELD.into(),
+        claude: strings::FROM_CLAUDE_BADGE.into(),
+        empty_board: SharedString::new(),
+    }
+}
