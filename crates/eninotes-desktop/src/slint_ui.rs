@@ -365,12 +365,21 @@ fn markdown(body: &str) -> slint::StyledText {
 /// `body` with each ATX heading made bold; fenced code is left as written.
 ///
 /// Follows CommonMark: up to three spaces of indent, one to six `#` and an
-/// optional closing run of `#`; a fence closes only on a bare run of the same
-/// character at least as long as the one that opened it.
+/// optional closing run of `#`, also as the first block of a list item. A
+/// setext underline (`===`, `---` under a text line) is escaped so that it is
+/// shown as written. A fence closes only on a bare run of the same character
+/// at least as long as the one that opened it, and a backtick fence opens only
+/// when the line has no further backticks (otherwise it is inline code).
+///
+/// Limit: nested lists indented more than three spaces and block quotes are
+/// left alone and fall back to plain text, as Slint rejects block quotes,
+/// rules and code blocks anyway.
 fn bold_headings(body: &str) -> String {
     let mut fence: Option<(char, usize)> = None;
+    let mut after_text = false;
     body.lines()
         .map(|line| {
+            let follows_text = std::mem::replace(&mut after_text, !line.trim().is_empty());
             let text = line.trim_start_matches(' ');
             if line.len() - text.len() > 3 {
                 return line.to_owned();
@@ -379,7 +388,7 @@ fn bold_headings(body: &str) -> String {
             if let Some(c) = text.chars().next().filter(|c| matches!(c, '`' | '~')) {
                 let n = run(c);
                 match fence {
-                    None if n >= 3 => {
+                    None if n >= 3 && (c != '`' || !text[n..].contains('`')) => {
                         fence = Some((c, n));
                         return line.to_owned();
                     }
@@ -390,12 +399,26 @@ fn bold_headings(body: &str) -> String {
                     _ => {}
                 }
             }
-            let hashes = run('#');
-            let rest = &text[hashes..];
-            if fence.is_some()
-                || !(1..=6).contains(&hashes)
-                || !(rest.is_empty() || rest.starts_with([' ', '\t']))
+            if fence.is_some() {
+                return line.to_owned();
+            }
+            if let Some(c) = text.chars().next().filter(|c| matches!(c, '=' | '-'))
+                && follows_text
+                && text[run(c)..].trim().is_empty()
             {
+                let indent = &line[..line.len() - text.len()];
+                return format!("{indent}\\{text}");
+            }
+            let marker = list_marker(text);
+            let prefix = if marker > 0 {
+                &line[..line.len() - text.len() + marker]
+            } else {
+                ""
+            };
+            let text = &text[marker..];
+            let hashes = text.len() - text.trim_start_matches('#').len();
+            let rest = &text[hashes..];
+            if !(1..=6).contains(&hashes) || !(rest.is_empty() || rest.starts_with([' ', '\t'])) {
                 return line.to_owned();
             }
             let rest = rest.trim();
@@ -406,13 +429,32 @@ fn bold_headings(body: &str) -> String {
                 rest
             };
             if heading.is_empty() {
-                String::new()
+                if marker > 0 {
+                    line.to_owned()
+                } else {
+                    String::new()
+                }
             } else {
-                format!("**{heading}**")
+                format!("{prefix}**{heading}**")
             }
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The length of the list marker that opens `text` and the spaces after it, or 0.
+fn list_marker(text: &str) -> usize {
+    let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let after = if (1..=9).contains(&digits) {
+        text[digits..].strip_prefix(['.', ')'])
+    } else {
+        text.strip_prefix(['-', '*', '+'])
+    };
+    after
+        .filter(|after| after.starts_with([' ', '\t']))
+        .map_or(0, |after| {
+            text.len() - after.trim_start_matches([' ', '\t']).len()
+        })
 }
 
 fn labels() -> Labels {
@@ -487,6 +529,38 @@ mod tests {
         assert_eq!(
             markdown("> cita"),
             slint::StyledText::from_plain_text("> cita")
+        );
+    }
+
+    #[test]
+    fn a_line_with_backticks_on_both_sides_is_inline_code_not_a_fence() {
+        assert_eq!(
+            bold_headings("```código```\n# Título"),
+            "```código```\n**Título**"
+        );
+    }
+
+    #[test]
+    fn a_setext_underline_is_shown_as_written() {
+        assert_eq!(
+            bold_headings("Título\n===\nOtro\n---\n\n---"),
+            "Título\n\\===\nOtro\n\\---\n\n---"
+        );
+        assert_eq!(
+            markdown("Título\n===\nTexto **fuerte**"),
+            slint::StyledText::from_markdown("Título\n\\===\nTexto **fuerte**").unwrap()
+        );
+    }
+
+    #[test]
+    fn a_heading_in_a_list_item_is_made_bold() {
+        assert_eq!(
+            bold_headings("- # Uno\n1. ## Dos ##\n* #x"),
+            "- **Uno**\n1. **Dos**\n* #x"
+        );
+        assert_eq!(
+            markdown("- # Uno"),
+            slint::StyledText::from_markdown("- **Uno**").unwrap()
         );
     }
 }

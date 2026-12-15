@@ -347,6 +347,15 @@ fn a_quick_drag_in_a_long_note_selects_instead_of_scrolling() {
     let top = field.absolute_position();
     quick_drag_up(&shell, top);
     assert_eq!(field.absolute_position().y, top.y);
+    let before = shell.window().get_note_body();
+    let window = shell.window().window();
+    window.dispatch_event(WindowEvent::KeyPressed { text: "x".into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: "x".into() });
+    let after = shell.window().get_note_body();
+    assert!(
+        after.len() < before.len() && after.contains('x'),
+        "the dragged-over text was not selected"
+    );
 }
 
 #[test]
@@ -367,8 +376,9 @@ fn a_long_note_scrolls_in_the_preview() {
     assert!(content.absolute_position().y < top.y);
 }
 
+/// The selection of `StyledText` cannot be observed with the testing backend.
 #[test]
-fn a_quick_drag_in_the_preview_selects_instead_of_scrolling() {
+fn a_quick_drag_in_the_preview_does_not_scroll() {
     let (shell, _dir) = long_note();
     shell.window().invoke_show_preview(true);
     let content = preview_content(&shell);
