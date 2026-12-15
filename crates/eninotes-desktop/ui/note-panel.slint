@@ -74,6 +74,7 @@ export component NotePanel {
             }
             if root.preview: Flickable {
                 vertical-stretch: 1;
+                mouse-drag-pan-enabled: false;
                 content-height: max(self.height, preview-content.preferred-height);
                 preview-content := VerticalLayout {
                     y: 0;
@@ -123,6 +124,7 @@ export component NotePanel {
                 }
                 body-scroll := Flickable {
                     vertical-stretch: 1;
+                    mouse-drag-pan-enabled: false;
                     content-height: max(self.height, body-input.preferred-height);
                     body-input := TextInput {
                         y: 0;

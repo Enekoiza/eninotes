@@ -362,37 +362,53 @@ fn markdown(body: &str) -> slint::StyledText {
         .unwrap_or_else(|_| slint::StyledText::from_plain_text(body))
 }
 
-/// `body` with each heading line made bold; fenced code is left as written.
+/// `body` with each ATX heading made bold; fenced code is left as written.
+///
+/// Follows CommonMark: up to three spaces of indent, one to six `#` and an
+/// optional closing run of `#`; a fence closes only on a bare run of the same
+/// character at least as long as the one that opened it.
 fn bold_headings(body: &str) -> String {
-    let mut fence: Option<&str> = None;
+    let mut fence: Option<(char, usize)> = None;
     body.lines()
         .map(|line| {
-            let opening = line.trim_start();
-            let marker = ["```", "~~~"]
-                .into_iter()
-                .find(|marker| opening.starts_with(marker));
-            match (fence, marker) {
-                (None, Some(marker)) => {
-                    fence = Some(marker);
-                    return line.to_owned();
-                }
-                (Some(open), Some(marker)) if open == marker => {
-                    fence = None;
-                    return line.to_owned();
-                }
-                (Some(_), _) => return line.to_owned(),
-                (None, None) => {}
+            let text = line.trim_start_matches(' ');
+            if line.len() - text.len() > 3 {
+                return line.to_owned();
             }
-            match line.trim_start_matches('#') {
-                rest if rest.len() < line.len() && (rest.is_empty() || rest.starts_with(' ')) => {
-                    let text = rest.trim();
-                    if text.is_empty() {
-                        String::new()
-                    } else {
-                        format!("**{text}**")
+            let run = |c: char| text.len() - text.trim_start_matches(c).len();
+            if let Some(c) = text.chars().next().filter(|c| matches!(c, '`' | '~')) {
+                let n = run(c);
+                match fence {
+                    None if n >= 3 => {
+                        fence = Some((c, n));
+                        return line.to_owned();
                     }
+                    Some((open, len)) if c == open && n >= len && text[n..].trim().is_empty() => {
+                        fence = None;
+                        return line.to_owned();
+                    }
+                    _ => {}
                 }
-                _ => line.to_owned(),
+            }
+            let hashes = run('#');
+            let rest = &text[hashes..];
+            if fence.is_some()
+                || !(1..=6).contains(&hashes)
+                || !(rest.is_empty() || rest.starts_with([' ', '\t']))
+            {
+                return line.to_owned();
+            }
+            let rest = rest.trim();
+            let open = rest.trim_end_matches('#');
+            let heading = if open.is_empty() || open.ends_with([' ', '\t']) {
+                open.trim_end()
+            } else {
+                rest
+            };
+            if heading.is_empty() {
+                String::new()
+            } else {
+                format!("**{heading}**")
             }
         })
         .collect::<Vec<_>>()
@@ -420,6 +436,30 @@ fn labels() -> Labels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fence_closes_only_on_a_bare_run_as_long_as_its_own() {
+        assert_eq!(
+            bold_headings("````md\n```\n```rust\n~~~~\n# dentro\n````\n# Fuera"),
+            "````md\n```\n```rust\n~~~~\n# dentro\n````\n**Fuera**"
+        );
+    }
+
+    #[test]
+    fn a_heading_has_one_to_six_marks_and_at_most_three_spaces_of_indent() {
+        assert_eq!(
+            bold_headings("###### Seis\n####### Siete\n   # Tres\n    # Cuatro"),
+            "**Seis**\n####### Siete\n**Tres**\n    # Cuatro"
+        );
+    }
+
+    #[test]
+    fn a_closing_run_of_marks_is_dropped() {
+        assert_eq!(
+            bold_headings("# Título ##\n## C#\n### ###"),
+            "**Título**\n**C#**\n"
+        );
+    }
 
     #[test]
     fn a_heading_is_made_bold() {

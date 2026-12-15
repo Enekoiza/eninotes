@@ -301,6 +301,28 @@ fn body_field(shell: &SlintApp) -> ElementHandle {
         .expect("the body field")
 }
 
+/// A quick press, drag up by 200 px and release, starting 300 px below `top`.
+fn quick_drag_up(shell: &SlintApp, top: slint::LogicalPosition) {
+    let window = shell.window().window();
+    let from = slint::LogicalPosition::new(top.x + 20., top.y + 300.);
+    let to = slint::LogicalPosition::new(top.x + 20., top.y + 100.);
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: from,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerMoved { position: to });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: to,
+        button: PointerEventButton::Left,
+    });
+}
+
+fn preview_content(shell: &SlintApp) -> ElementHandle {
+    ElementHandle::find_by_element_id(shell.window(), "NotePanel::preview-content")
+        .next()
+        .expect("the preview")
+}
+
 #[test]
 fn a_long_note_scrolls_in_the_panel() {
     let (shell, _dir) = long_note();
@@ -316,6 +338,43 @@ fn a_long_note_scrolls_in_the_panel() {
             delta_y: -400.,
         });
     assert!(field.absolute_position().y < top.y);
+}
+
+#[test]
+fn a_quick_drag_in_a_long_note_selects_instead_of_scrolling() {
+    let (shell, _dir) = long_note();
+    let field = body_field(&shell);
+    let top = field.absolute_position();
+    quick_drag_up(&shell, top);
+    assert_eq!(field.absolute_position().y, top.y);
+}
+
+#[test]
+fn a_long_note_scrolls_in_the_preview() {
+    let (shell, _dir) = long_note();
+    shell.window().invoke_show_preview(true);
+    let content = preview_content(&shell);
+    assert!(content.size().height > 700.);
+    let top = content.absolute_position();
+    shell
+        .window()
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(top.x + 20., top.y + 20.),
+            delta_x: 0.,
+            delta_y: -400.,
+        });
+    assert!(content.absolute_position().y < top.y);
+}
+
+#[test]
+fn a_quick_drag_in_the_preview_selects_instead_of_scrolling() {
+    let (shell, _dir) = long_note();
+    shell.window().invoke_show_preview(true);
+    let content = preview_content(&shell);
+    let top = content.absolute_position();
+    quick_drag_up(&shell, top);
+    assert_eq!(content.absolute_position().y, top.y);
 }
 
 #[test]
