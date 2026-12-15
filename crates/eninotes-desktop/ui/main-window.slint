@@ -8,7 +8,8 @@ export { NotebookRow, CardRow, Labels }
 
 export component MainWindow inherits Window {
     title: labels.window-title;
-    min-width: 960px;
+    // Padding 20 + sidebar 212 + gap 24 + one 230px card column + gap 24 + note panel 576 + padding 20.
+    min-width: 1106px;
     min-height: 640px;
     preferred-width: 1400px;
     preferred-height: 800px;

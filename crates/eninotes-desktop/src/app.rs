@@ -320,9 +320,11 @@ impl App {
 
     /// Writes anything still unsaved and sends what is queued; called when
     /// the app closes. Without a connection it goes out on the next start.
-    pub fn close(&mut self) {
-        self.flush();
+    /// Returns whether nothing was left unsaved.
+    pub fn close(&mut self) -> bool {
+        let saved = self.flush();
         self.send_queued();
+        saved
     }
 
     /// Whether closing has something to send: signed in, with changes queued.

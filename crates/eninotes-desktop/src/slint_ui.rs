@@ -80,8 +80,10 @@ impl Window for SlintWindow {
         });
     }
 
+    /// Callbacks and the tick redraw what changed through `View::render`; there is nothing to ask for.
     fn request_repaint(&self) {}
 
+    /// The repeating timer in `SlintApp::run` runs the tick every `TICK`, even minimised, so a due save needs no wake-up.
     fn request_repaint_after(&self, _wait: Duration) {}
 }
 
@@ -126,9 +128,10 @@ impl SlintApp {
         &self.window
     }
 
-    /// Wakes the window from another thread, as the sync does.
+    /// What other threads (the sync, the hotkey) call when something changed; see the comment.
     pub fn repaint(&self) -> Repaint {
-        // The timer shows what changed; there is nothing to ask of the loop.
+        // Other threads need not wake the loop: the repeating timer in `run` polls
+        // the sync and the hotkey every `TICK`, so what they bring shows within 100 ms.
         Repaint::new(|| {})
     }
 
@@ -143,7 +146,12 @@ impl SlintApp {
         let view = self.view.clone();
         timer.start(slint::TimerMode::Repeated, TICK, move || view.tick());
         self.window.run()?;
-        self.view.app.borrow_mut().close();
+        // On macOS the default menu's Quit (Cmd+Q) ends the process inside the
+        // event loop, so neither the close callback nor this line runs there;
+        // autosave (at most 1 s) bounds what is lost.
+        if !self.view.app.borrow_mut().close() {
+            tracing::warn!("quit with unsaved changes to the open note; they were not written");
+        }
         Ok(())
     }
 
@@ -314,6 +322,10 @@ fn connect(window: &MainWindow, view: &Rc<View>) {
         // draft stays in the store for the next start.
         if this.app.borrow_mut().flush() || this.close_refused.replace(true) {
             return slint::CloseRequestResponse::HideWindow;
+        }
+        // Minimised, the warning would not be seen.
+        if this.clock.minimised() == Some(true) {
+            this.clock.set_minimised(false);
         }
         this.render();
         slint::CloseRequestResponse::KeepWindowShown

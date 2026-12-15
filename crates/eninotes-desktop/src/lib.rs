@@ -5,6 +5,7 @@ pub mod logging;
 mod mcp;
 pub use eninotes_store as store;
 pub mod slint_ui;
+pub mod startup;
 pub mod strings;
 pub mod sync;
 pub mod theme;

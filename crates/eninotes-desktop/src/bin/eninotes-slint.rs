@@ -1,19 +1,12 @@
 //! The app with the Slint window, while it replaces the egui one.
-use std::path::PathBuf;
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use eninotes_desktop::{app::App, logging, slint_ui::SlintApp, strings};
+use eninotes_desktop::{app::App, logging, slint_ui::SlintApp, startup};
 
 fn main() -> Result<(), slint::PlatformError> {
-    let data = std::env::var_os("ENINOTES_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let local = std::env::var_os("LOCALAPPDATA").unwrap_or_else(|| ".".into());
-            PathBuf::from(local).join("Eninotes")
-        });
+    let data = startup::data_dir();
     logging::start(&data.join("logs"));
-    let Some(app) = App::open_at(&data.join("eninotes.db"), |message| {
-        eprintln!("{}: {message}", strings::WINDOW_TITLE);
-    }) else {
+    let Some(app) = App::open_at(&data.join("eninotes.db"), startup::show_error) else {
         std::process::exit(1);
     };
     SlintApp::new(app)?.run()

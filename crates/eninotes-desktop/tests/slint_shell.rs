@@ -205,6 +205,44 @@ fn the_warning_goes_once_a_retry_saves_the_note() {
 }
 
 #[test]
+fn a_failing_retry_keeps_the_warning() {
+    let (shell, dir) = unwritable();
+    assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
+    std::thread::sleep(Duration::from_millis(1100));
+    shell.tick();
+    shell.render();
+    assert_eq!(body_of(dir.path(), "Segunda"), "Texto de la segunda.");
+    assert!(shell.window().get_close_refused());
+    assert_eq!(close(&shell), WindowEventDispatchResult::Accepted);
+}
+
+#[test]
+fn a_refused_close_brings_back_a_minimised_window() {
+    let (shell, _dir) = unwritable();
+    shell.window().window().set_minimized(true);
+    assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
+    assert!(!shell.window().window().is_minimized());
+}
+
+#[test]
+fn closing_the_app_tells_whether_the_note_was_saved() {
+    let (shell, _dir) = unwritable();
+    let mut saved = true;
+    shell.change(|app| saved = app.close());
+    assert!(!saved);
+}
+
+#[test]
+fn closing_the_app_tells_when_everything_was_saved() {
+    let (shell, _dir) = shell();
+    shell.window().invoke_open_card(1);
+    shell.window().invoke_body_edited("Cambiado".into());
+    let mut saved = false;
+    shell.change(|app| saved = app.close());
+    assert!(saved);
+}
+
+#[test]
 fn an_idle_tick_does_not_redraw() {
     let (shell, _dir) = shell();
     shell.window().set_heading("centinela".into());
