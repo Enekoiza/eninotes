@@ -2,9 +2,13 @@ import { Tokens } from "tokens.slint";
 import { Sidebar } from "sidebar.slint";
 import { Board } from "board.slint";
 import { NotePanel } from "note-panel.slint";
+import { ModalDialog } from "dialog.slint";
+import { Button } from "button.slint";
 import { NotebookRow, CardRow, Labels } from "models.slint";
 
-export { NotebookRow, CardRow, Labels }
+import { Drag } from "drag.slint";
+
+export { NotebookRow, CardRow, Labels, Drag, Tokens }
 
 export component MainWindow inherits Window {
     title: labels.window-title;
@@ -25,12 +29,48 @@ export component MainWindow inherits Window {
     in property <bool> preview;
     in property <bool> close-refused;
     in property <styled-text> preview-text;
+    in property <[string]> colour-names;
+    in property <[string]> theme-names;
+    in property <int> theme;
+    in property <string> notice;
+    in property <string> error;
+    in property <[NotebookRow]> move-targets;
+    in property <bool> dialog-open;
+    in property <bool> dialog-naming;
+    in property <bool> dialog-valid;
+    in property <string> dialog-message;
+    in property <string> dialog-accept;
+    in-out property <string> dialog-name;
     in-out property <string> query;
+    in-out property <int> focused-card;
+    in-out property <int> focused-notebook;
     in-out property <string> note-title;
     in-out property <string> note-body;
 
     callback select-notebook(int);
+    callback new-notebook();
+    callback export-notebook(string);
+    callback import-notebook(string);
+    callback export-all();
+    callback choose-theme(int);
+    callback dismiss-notice();
+    callback dismiss-error();
+    callback step-card(string, bool) -> int;
+    callback step-notebook(string, bool) -> int;
+    callback undo-move();
+    callback reorder-card(string, int);
+    callback reorder-notebook(string, int);
+    callback rename-notebook(string);
+    callback delete-notebook(string);
+    callback colour-notebook(string, int);
+    callback dialog-edited(string);
+    callback dialog-accept-pressed();
+    callback dialog-cancelled();
     callback open-card(int);
+    callback pin-card(string, bool);
+    callback duplicate-card(string);
+    callback delete-card(string);
+    callback move-card(string, string);
     callback new-note();
     callback query-edited(string);
     callback title-edited(string);
@@ -45,20 +85,75 @@ export component MainWindow inherits Window {
             color: Tokens.danger;
             wrap: word-wrap;
         }
+        if root.error != "": HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: root.error;
+                color: Tokens.danger;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            Button {
+                text: root.labels.dismiss;
+                clicked => { root.dismiss-error(); }
+            }
+        }
+        if root.notice != "": HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: root.notice;
+                color: Tokens.text;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            Button {
+                text: root.labels.dismiss;
+                clicked => { root.dismiss-notice(); }
+            }
+        }
         HorizontalLayout {
             spacing: 24px;
             Sidebar {
                 width: 212px;
                 labels: root.labels;
                 notebooks: root.notebooks;
+                colour-names: root.colour-names;
+                theme-names: root.theme-names;
+                theme: root.theme;
+                export(id) => { root.export-notebook(id); }
+                import(id) => { root.import-notebook(id); }
+                export-all => { root.export-all(); }
+                choose-theme(theme) => { root.choose-theme(theme); }
+                blocked: root.dialog-open;
+                focused <=> root.focused-notebook;
+                step(id, down) => { return root.step-notebook(id, down); }
+                undo => { root.undo-move(); }
                 select(index) => { root.select-notebook(index); }
+                new-notebook => { root.new-notebook(); }
+                rename(id) => { root.rename-notebook(id); }
+                delete(id) => { root.delete-notebook(id); }
+                move-card(card, notebook) => { root.move-card(card, notebook); }
+                reorder(id, gap) => { root.reorder-notebook(id, gap); }
+                colour(id, colour) => { root.colour-notebook(id, colour); }
             }
             Board {
                 labels: root.labels;
                 cards: root.cards;
                 heading: root.heading;
                 query <=> root.query;
+                move-targets: root.move-targets;
+                blocked: root.dialog-open;
+                focused <=> root.focused-card;
+                step(id, down) => { return root.step-card(id, down); }
+                undo => { root.undo-move(); }
                 open(index) => { root.open-card(index); }
+                pin(id, pinned) => { root.pin-card(id, pinned); }
+                duplicate(id) => { root.duplicate-card(id); }
+                delete(id) => { root.delete-card(id); }
+                move(id, notebook) => { root.move-card(id, notebook); }
+                reorder(id, gap) => { root.reorder-card(id, gap); }
                 new-note => { root.new-note(); }
                 query-edited(text) => { root.query-edited(text); }
             }
@@ -75,5 +170,19 @@ export component MainWindow inherits Window {
                 show-preview(on) => { root.show-preview(on); }
             }
         }
+    }
+
+    if root.dialog-open: ModalDialog {
+        width: 100%;
+        height: 100%;
+        labels: root.labels;
+        message: root.dialog-message;
+        accept-text: root.dialog-accept;
+        naming: root.dialog-naming;
+        valid: root.dialog-valid;
+        name <=> root.dialog-name;
+        edited(text) => { root.dialog-edited(text); }
+        accepted => { root.dialog-accept-pressed(); }
+        cancelled => { root.dialog-cancelled(); }
     }
 }

@@ -1,0 +1,42 @@
+import { Tokens } from "tokens.slint";
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <color> fill: Tokens.accent-soft;
+    in property <color> ink: Tokens.text;
+    in property <bool> active: true;
+    callback clicked();
+    height: Tokens.control-height;
+    min-width: 96px;
+    border-radius: Tokens.radius-button;
+    background: root.fill;
+    opacity: root.active ? 1 : 0.5;
+    border-width: focus.has-focus ? 2px : 0;
+    border-color: Tokens.text;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.active;
+    accessible-action-default => { if root.active { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        Text {
+            text: root.text;
+            color: root.ink;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if root.active && (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    // Above the focus scope, which would otherwise take the click.
+    TouchArea { clicked => { if root.active { root.clicked(); } } }
+}

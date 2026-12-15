@@ -1,4 +1,6 @@
 export struct NotebookRow {
+    id: string,
+    is-default: bool,
     name: string,
     count: int,
     selected: bool,
@@ -6,6 +8,8 @@ export struct NotebookRow {
 }
 
 export struct CardRow {
+    id: string,
+    pinned: bool,
     title: string,
     excerpt: string,
     date: string,
@@ -28,4 +32,21 @@ export struct Labels {
     claude: string,
     empty-board: string,
     close-unsaved: string,
+    notebook-name: string,
+    rename: string,
+    colour: string,
+    no-colour: string,
+    delete: string,
+    cancel: string,
+    pin: string,
+    unpin: string,
+    pinned: string,
+    duplicate: string,
+    move-to: string,
+    drop-here: string,
+    export: string,
+    import: string,
+    export-all: string,
+    theme: string,
+    dismiss: string,
 }

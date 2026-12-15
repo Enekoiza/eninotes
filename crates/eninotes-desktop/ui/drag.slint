@@ -1,0 +1,13 @@
+// What is dragged and where it would land; the app answers, as Slint cannot
+// build or read a payload itself.
+export global Drag {
+    pure callback card-payload(string) -> data-transfer;
+    pure callback notebook-payload(string) -> data-transfer;
+    // The id carried, or "" if the payload is something else.
+    pure callback card-of(data-transfer) -> string;
+    pure callback notebook-of(data-transfer) -> string;
+    // Pointer x and y, then columns, card width and height, spacing and count.
+    pure callback gap(length, length, int, length, length, length, int) -> int;
+    // How fast to scroll with the pointer at this height of a view this tall.
+    pure callback scroll-speed(length, length) -> float;
+}

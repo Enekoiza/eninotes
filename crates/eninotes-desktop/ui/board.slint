@@ -1,14 +1,78 @@
 import { Tokens } from "tokens.slint";
-import { CardRow, Labels } from "models.slint";
+import { CardRow, NotebookRow, Labels } from "models.slint";
+import { Drag } from "drag.slint";
 
 export component Board {
     in property <Labels> labels;
     in property <[CardRow]> cards;
     in property <string> heading;
+    in property <[NotebookRow]> move-targets;
+    in property <bool> blocked;
     in-out property <string> query;
+    in-out property <int> focused;
+    // Both return where the focus should go.
+    callback step(string, bool) -> int;
+    callback undo();
+    callback pin(string, bool);
+    callback duplicate(string);
+    callback delete(string);
+    callback move(string, string);
     callback open(int);
+    // A card dropped into a gap of the board.
+    callback reorder(string, int);
     callback new-note();
     callback query-edited(string);
+
+    // The card the menu was opened on; by id, as cards can move under it.
+    property <string> menu-id;
+    property <bool> menu-pinned;
+    // Whether the cards had the keyboard when it last went to a dialog or a menu.
+    property <bool> keyboard-home;
+    changed blocked => {
+        if !root.blocked && root.keyboard-home {
+            cards-scope.focus();
+        }
+    }
+
+    // A shorter list keeps the ring on a row.
+    changed cards => {
+        root.focused = max(0, min(root.focused, root.cards.length - 1));
+    }
+
+    function open-menu(card: CardRow, at: Point) {
+        root.menu-id = card.id;
+        root.menu-pinned = card.pinned;
+        menu.show(at);
+    }
+
+    menu := ContextMenuArea {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        Menu {
+            MenuItem {
+                title: root.menu-pinned ? root.labels.unpin : root.labels.pin;
+                activated => { root.pin(root.menu-id, !root.menu-pinned); }
+            }
+            MenuItem {
+                title: root.labels.duplicate;
+                activated => { root.duplicate(root.menu-id); }
+            }
+            MenuItem {
+                title: root.labels.delete;
+                activated => { root.delete(root.menu-id); }
+            }
+            Menu {
+                title: root.labels.move-to;
+                enabled: root.move-targets.length > 0;
+                for target in root.move-targets: MenuItem {
+                    title: target.name;
+                    activated => { root.move(root.menu-id, target.id); }
+                }
+            }
+        }
+    }
 
     VerticalLayout {
         spacing: 20px;
@@ -67,33 +131,183 @@ export component Board {
                 TouchArea { clicked => { root.new-note(); } }
             }
         }
-        Flickable {
+        drop := DropArea {
+        // The slot under the dragged card and the pointer, in the board.
+        property <int> gap;
+        property <length> pointer-x;
+        property <length> pointer-y;
+        property <string> title;
+
+        function measure() {
+            self.gap = Drag.gap(self.pointer-x, self.pointer-y - flick.content-y, flick.columns,
+                flick.card-width, flick.card-height, flick.gap, root.cards.length);
+        }
+
+        can-drop(event) => {
+            if Drag.card-of(event.data) == "" {
+                return DragAction.none;
+            }
+            self.pointer-x = event.position.x;
+            self.pointer-y = event.position.y;
+            self.measure();
+            DragAction.move
+        }
+        dropped(event) => {
+            root.reorder(Drag.card-of(event.data), self.gap);
+            cards-scope.focus();
+            DragAction.move
+        }
+
+        // Scrolls while a drag is held near the top or bottom edge, by the time that
+        // really passed since the last step (at most 100 ms), as egui does.
+        property <float> speed: self.has-drag ? Drag.scroll-speed(self.pointer-y, self.height) : 0;
+        property <bool> scrolling: self.speed != 0;
+        property <duration> scrolled-at;
+        changed scrolling => {
+            if self.scrolling {
+                self.scrolled-at = animation-tick();
+            }
+        }
+        Timer {
+            interval: 16ms;
+            running: drop.scrolling;
+            triggered => {
+                let now = animation-tick();
+                let elapsed = max(0ms, min(100ms, now - drop.scrolled-at));
+                drop.scrolled-at = now;
+                flick.content-y = min(0px, max(flick.height - flick.content-height,
+                    flick.content-y + drop.speed * elapsed / 1s * 1px));
+                drop.measure();
+            }
+        }
+
+        cards-scope := FocusScope {
+        enabled: !root.blocked;
+        focus-gained => { root.keyboard-home = true; }
+        focus-lost(reason) => {
+            // A dialog, a menu or another window gives the keyboard back here.
+            if !root.blocked && reason != FocusReason.popup-activation && reason != FocusReason.window-activation {
+                root.keyboard-home = false;
+            }
+        }
+        key-pressed(event) => {
+            if event.modifiers.control && (event.text == "z" || event.text == "Z") {
+                root.undo();
+                return accept;
+            }
+            if root.cards.length == 0 {
+                return reject;
+            }
+            root.focused = flick.current();
+            if event.modifiers.alt && (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                root.focused = root.step(root.cards[root.focused].id, event.text == Key.DownArrow);
+                flick.reveal(root.focused);
+                return accept;
+            }
+            if event.text == Key.Return || event.text == " " {
+                root.open(root.focused);
+                return accept;
+            }
+            if event.text == Key.Menu || (event.modifiers.shift && event.text == Key.F10) {
+                flick.reveal(root.focused);
+                root.open-menu(root.cards[root.focused], {
+                    x: flick.absolute-position.x - root.absolute-position.x + flick.slot-x(root.focused) + 20px,
+                    y: flick.absolute-position.y - root.absolute-position.y + flick.slot-y(root.focused) + flick.content-y + 20px,
+                });
+                return accept;
+            }
+            if event.text == Key.LeftArrow {
+                flick.go(root.focused - 1);
+            } else if event.text == Key.RightArrow {
+                flick.go(root.focused + 1);
+            } else if event.text == Key.UpArrow {
+                flick.go(root.focused - flick.columns);
+            } else if event.text == Key.DownArrow {
+                flick.go(root.focused + flick.columns);
+            } else {
+                return reject;
+            }
+            accept
+        }
+
+        flick := Flickable {
+            // A drag with the mouse moves a card; the wheel still scrolls.
+            mouse-drag-pan-enabled: false;
             property <length> gap: 16px;
             property <int> columns: max(1, floor((self.width + gap) / (230px + gap)));
             property <length> card-width: (self.width - (columns - 1) * gap) / columns;
             property <length> card-height: 220px;
-            property <int> rows: ceil(root.cards.length / columns);
+            // One spare slot while dragging, for the hole.
+            property <int> rows: ceil((root.cards.length + (drop.has-drag ? 1 : 0)) / columns);
             content-height: max(self.height, rows * (card-height + gap));
+
+            function slot-x(index: int) -> length {
+                return mod(index, self.columns) * (self.card-width + self.gap);
+            }
+            function slot-y(index: int) -> length {
+                return floor(index / self.columns) * (self.card-height + self.gap);
+            }
+            function current() -> int {
+                return max(0, min(root.focused, root.cards.length - 1));
+            }
+            function reveal(index: int) {
+                if self.slot-y(index) + self.content-y < 0 {
+                    self.content-y = -self.slot-y(index);
+                } else if self.slot-y(index) + self.card-height + self.content-y > self.height {
+                    self.content-y = self.height - self.slot-y(index) - self.card-height;
+                }
+            }
+            function go(index: int) {
+                root.focused = max(0, min(index, root.cards.length - 1));
+                self.reveal(root.focused);
+            }
             for card[index] in root.cards: Rectangle {
-                x: mod(index, parent.columns) * (parent.card-width + parent.gap);
-                y: floor(index / parent.columns) * (parent.card-height + parent.gap);
+                property <int> place: drop.has-drag && index >= drop.gap ? index + 1 : index;
+                x: flick.slot-x(self.place);
+                y: flick.slot-y(self.place);
+                opacity: drag.dragging ? 0.4 : 1;
                 width: parent.card-width;
                 height: parent.card-height;
                 border-radius: Tokens.radius-card;
                 background: card.selected ? Tokens.accent : Tokens.surface;
+                border-width: cards-scope.has-focus && root.focused == index ? 3px : 0;
+                border-color: Tokens.focus-ring;
                 accessible-role: button;
                 accessible-label: card.title;
                 accessible-checked: card.selected;
                 accessible-action-default => { root.open(index); }
+                drag := DragArea {
+                data: Drag.card-payload(card.id);
+                allow-move: true;
+                changed dragging => {
+                    if self.dragging {
+                        drop.title = card.title;
+                    }
+                }
+                drag-finished => { cards-scope.focus(); }
+
                 VerticalLayout {
                     padding: 18px;
                     spacing: 8px;
-                    Text {
-                        text: card.title;
-                        color: card.selected ? Tokens.on-accent : Tokens.text;
-                        font-size: 17px;
-                        font-weight: 700;
-                        overflow: elide;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: card.title;
+                            color: card.selected ? Tokens.on-accent : Tokens.text;
+                            font-size: 17px;
+                            font-weight: 700;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        if card.pinned: Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 5px;
+                            background: card.selected ? Tokens.on-accent : Tokens.accent;
+                            accessible-role: text;
+                            accessible-label: root.labels.pinned;
+                        }
                     }
                     Text {
                         text: card.excerpt;
@@ -124,8 +338,60 @@ export component Board {
                         }
                     }
                 }
-                TouchArea { clicked => { root.open(index); } }
+                TouchArea {
+                    clicked => {
+                        root.focused = index;
+                        cards-scope.focus();
+                        root.open(index);
+                    }
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                            root.open-menu(card, {
+                                x: self.absolute-position.x - root.absolute-position.x + self.mouse-x,
+                                y: self.absolute-position.y - root.absolute-position.y + self.mouse-y,
+                            });
+                        }
+                    }
+                }
+                }
             }
+            if drop.has-drag: Rectangle {
+                x: flick.slot-x(drop.gap);
+                y: flick.slot-y(drop.gap);
+                width: flick.card-width;
+                height: flick.card-height;
+                border-radius: Tokens.radius-card;
+                border-width: 2px;
+                border-color: Tokens.accent;
+                background: Tokens.accent-soft;
+                Text {
+                    text: root.labels.drop-here;
+                    color: Tokens.accent;
+                    font-weight: 600;
+                }
+            }
+        }
+        }
+        if drop.has-drag: Rectangle {
+            x: drop.pointer-x - self.width / 2;
+            y: drop.pointer-y - self.height / 2;
+            width: flick.card-width;
+            height: 64px;
+            border-radius: Tokens.radius-card;
+            background: Tokens.surface;
+            border-width: 2px;
+            border-color: Tokens.accent;
+            opacity: 0.85;
+            Text {
+                x: 18px;
+                width: parent.width - 36px;
+                text: drop.title;
+                color: Tokens.text;
+                font-weight: 700;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
         }
     }
 }
