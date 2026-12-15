@@ -367,7 +367,9 @@ fn markdown(body: &str) -> slint::StyledText {
 /// Follows CommonMark: up to three spaces of indent, one to six `#` and an
 /// optional closing run of `#`, also as the first block of a list item. A
 /// setext underline (`===`, `---` under a text line) is escaped so that it is
-/// shown as written. A fence closes only on a bare run of the same character
+/// shown as written, except a lone `-` left of the content of the list item
+/// above it, which starts a new item. An empty heading in a list item leaves
+/// the item empty. A fence closes only on a bare run of the same character
 /// at least as long as the one that opened it, and a backtick fence opens only
 /// when the line has no further backticks (otherwise it is inline code).
 ///
@@ -377,11 +379,13 @@ fn markdown(body: &str) -> slint::StyledText {
 fn bold_headings(body: &str) -> String {
     let mut fence: Option<(char, usize)> = None;
     let mut after_text = false;
+    let mut item = 0;
     body.lines()
         .map(|line| {
             let follows_text = std::mem::replace(&mut after_text, !line.trim().is_empty());
             let text = line.trim_start_matches(' ');
-            if line.len() - text.len() > 3 {
+            let indent = line.len() - text.len();
+            if indent > 3 {
                 return line.to_owned();
             }
             let run = |c: char| text.len() - text.trim_start_matches(c).len();
@@ -405,11 +409,20 @@ fn bold_headings(body: &str) -> String {
             if let Some(c) = text.chars().next().filter(|c| matches!(c, '=' | '-'))
                 && follows_text
                 && text[run(c)..].trim().is_empty()
+                && !(text.trim_end() == "-" && indent < item)
             {
-                let indent = &line[..line.len() - text.len()];
-                return format!("{indent}\\{text}");
+                return format!("{}\\{text}", &line[..indent]);
             }
             let marker = list_marker(text);
+            let ordered = text.starts_with(|c: char| c.is_ascii_digit());
+            if marker > 0
+                && !(follows_text && ordered && !matches!(text.get(..2), Some("1." | "1)")))
+            {
+                item = indent + marker;
+                after_text = !text[marker..].trim().is_empty();
+            } else if !follows_text && !line.trim().is_empty() && indent < item {
+                item = 0;
+            }
             let prefix = if marker > 0 {
                 &line[..line.len() - text.len() + marker]
             } else {
@@ -429,11 +442,7 @@ fn bold_headings(body: &str) -> String {
                 rest
             };
             if heading.is_empty() {
-                if marker > 0 {
-                    line.to_owned()
-                } else {
-                    String::new()
-                }
+                prefix.trim_end().to_owned()
             } else {
                 format!("{prefix}**{heading}**")
             }
@@ -442,7 +451,8 @@ fn bold_headings(body: &str) -> String {
         .join("\n")
 }
 
-/// The length of the list marker that opens `text` and the spaces after it, or 0.
+/// The length of the list marker that opens `text` and the spaces after it (or
+/// the end of the line), or 0.
 fn list_marker(text: &str) -> usize {
     let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let after = if (1..=9).contains(&digits) {
@@ -451,7 +461,7 @@ fn list_marker(text: &str) -> usize {
         text.strip_prefix(['-', '*', '+'])
     };
     after
-        .filter(|after| after.starts_with([' ', '\t']))
+        .filter(|after| after.is_empty() || after.starts_with([' ', '\t']))
         .map_or(0, |after| {
             text.len() - after.trim_start_matches([' ', '\t']).len()
         })
@@ -561,6 +571,39 @@ mod tests {
         assert_eq!(
             markdown("- # Uno"),
             slint::StyledText::from_markdown("- **Uno**").unwrap()
+        );
+    }
+
+    #[test]
+    fn an_empty_item_after_an_item_stays_an_item() {
+        assert_eq!(bold_headings("- a\n- "), "- a\n- ");
+        assert_eq!(bold_headings("- a\nb\n-\n-"), "- a\nb\n-\n-");
+        assert_eq!(bold_headings("1. a\n  -"), "1. a\n  -");
+        assert_eq!(bold_headings("- a\n  -"), "- a\n  \\-");
+        assert_eq!(
+            markdown("- a\n- "),
+            slint::StyledText::from_markdown("- a\n- ").unwrap()
+        );
+    }
+
+    #[test]
+    fn a_dash_under_a_paragraph_or_a_heading_is_escaped() {
+        assert_eq!(bold_headings("Texto\n- "), "Texto\n\\- ");
+        assert_eq!(bold_headings("# H\n---"), "**H**\n\\---");
+        assert_eq!(bold_headings("- a\n\nb\n-"), "- a\n\nb\n\\-");
+        assert_eq!(bold_headings("Texto\n2. a\n-"), "Texto\n2. a\n\\-");
+        assert_eq!(
+            markdown("# H\n---"),
+            slint::StyledText::from_markdown("**H**\n\\---").unwrap()
+        );
+    }
+
+    #[test]
+    fn an_empty_heading_in_a_list_item_leaves_an_empty_item() {
+        assert_eq!(bold_headings("- #\n1. ##"), "-\n1.");
+        assert_eq!(
+            markdown("- #\nTexto **fuerte**"),
+            slint::StyledText::from_markdown("-\nTexto **fuerte**").unwrap()
         );
     }
 }
