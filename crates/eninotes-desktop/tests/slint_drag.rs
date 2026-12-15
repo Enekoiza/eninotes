@@ -3,11 +3,17 @@ mod common;
 
 use common::{
     TestStore,
-    shell::{card_titles, centre, drag, element, notebook, notebook_names, press, release, shell},
+    shell::{
+        card_titles, centre, drag, element, long_sidebar, notebook, notebook_names, press, release,
+        shell,
+    },
 };
 use eninotes_desktop::{app::App, slint_ui::SlintApp, strings};
 use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
-use slint::{ComponentHandle, LogicalPosition, platform::Key};
+use slint::{
+    ComponentHandle, LogicalPosition,
+    platform::{Key, WindowEvent},
+};
 
 /// The point of a card that is `side` of its centre: before it or after it.
 fn beside(shell: &SlintApp, title: &str, side: f32) -> LogicalPosition {
@@ -63,6 +69,25 @@ fn a_card_dropped_on_a_notebook_moves_to_it() {
     drag_onto(&shell, "Segunda", casa);
     assert_eq!(card_titles(&shell), ["Primera", "Tercera"]);
     assert_eq!(notebook(&shell, "Casa").unwrap().count, 1);
+}
+
+#[test]
+fn a_card_dropped_on_a_scrolled_notebook_moves_to_it() {
+    let (shell, _dir) = long_sidebar();
+    let names = notebook_names(&shell);
+    let last = names.last().unwrap();
+    shell
+        .window()
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: centre(&element(&shell, &names[1])),
+            delta_x: 0.,
+            delta_y: -100_000.,
+        });
+    let to = centre(&element(&shell, last));
+    drag_onto(&shell, "Segunda", to);
+    assert_eq!(card_titles(&shell), ["Primera", "Tercera"]);
+    assert_eq!(notebook(&shell, last).unwrap().count, 1);
 }
 
 #[test]

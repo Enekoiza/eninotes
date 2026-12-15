@@ -30,6 +30,13 @@ export component Sidebar {
     // The notebook the menu was opened on; by id, as rows can move under it.
     property <string> menu-id;
     property <bool> menu-default;
+    // Whether the notebooks had the keyboard when it last went to a dialog or a menu.
+    property <bool> keyboard-home;
+    changed blocked => {
+        if !root.blocked && root.keyboard-home {
+            list-scope.focus();
+        }
+    }
 
     function open-menu(row: NotebookRow, at: Point) {
         root.menu-id = row.id;
@@ -105,6 +112,13 @@ export component Sidebar {
         list-scope := FocusScope {
         vertical-stretch: 1;
         enabled: !root.blocked;
+        focus-gained => { root.keyboard-home = true; }
+        focus-lost(reason) => {
+            // A dialog, a menu or another window gives the keyboard back here.
+            if !root.blocked && reason != FocusReason.popup-activation && reason != FocusReason.window-activation {
+                root.keyboard-home = false;
+            }
+        }
         key-pressed(event) => {
             if event.modifiers.control && (event.text == "z" || event.text == "Z") {
                 root.undo();
@@ -116,16 +130,20 @@ export component Sidebar {
             root.focused = max(0, min(root.focused, root.notebooks.length - 1));
             if event.modifiers.alt && (event.text == Key.UpArrow || event.text == Key.DownArrow) {
                 root.focused = root.step(root.notebooks[root.focused].id, event.text == Key.DownArrow);
+                rows.reveal(root.focused);
             } else if event.text == Key.UpArrow {
                 root.focused = max(0, root.focused - 1);
+                rows.reveal(root.focused);
             } else if event.text == Key.DownArrow {
                 root.focused = min(root.notebooks.length - 1, root.focused + 1);
+                rows.reveal(root.focused);
             } else if event.text == Key.Return || event.text == " " {
                 root.select(root.focused);
             } else if event.text == Key.Menu || (event.modifiers.shift && event.text == Key.F10) {
+                rows.reveal(root.focused);
                 root.open-menu(root.notebooks[root.focused], {
-                    x: self.absolute-position.x - root.absolute-position.x + 20px,
-                    y: self.absolute-position.y - root.absolute-position.y + root.focused * (Tokens.control-height + 4px) + 20px,
+                    x: rows.absolute-position.x - root.absolute-position.x + 20px,
+                    y: rows.absolute-position.y - root.absolute-position.y + rows.row-y(root.focused) + rows.content-y + 20px,
                 });
             } else {
                 return reject;
@@ -133,93 +151,109 @@ export component Sidebar {
             accept
         }
 
-        VerticalLayout {
-            spacing: 4px;
-            alignment: start;
-            for row[index] in root.notebooks: Rectangle {
-                height: Tokens.control-height;
-                border-radius: Tokens.radius-button;
-                background: row.selected ? Tokens.accent : (touch.has-hover ? Tokens.accent-soft : transparent);
-                border-width: list-scope.has-focus && root.focused == index ? 3px : 0;
-                border-color: Tokens.focus-ring;
-                accessible-role: button;
-                accessible-label: row.name;
-                accessible-checked: row.selected;
-                accessible-action-default => { root.select(index); }
-                drop := DropArea {
-                property <bool> card;
-                property <bool> before;
-                can-drop(event) => {
-                    self.card = Drag.card-of(event.data) != "";
-                    self.before = event.position.y < self.height / 2;
-                    self.card || Drag.notebook-of(event.data) != "" ? DragAction.move : DragAction.none
+        rows := Flickable {
+            // A drag with the mouse moves a notebook; the wheel still scrolls.
+            mouse-drag-pan-enabled: false;
+            property <length> row-height: Tokens.control-height;
+            property <length> row-gap: 4px;
+            function row-y(index: int) -> length {
+                return index * (self.row-height + self.row-gap);
+            }
+            function reveal(index: int) {
+                if self.row-y(index) + self.content-y < 0 {
+                    self.content-y = -self.row-y(index);
+                } else if self.row-y(index) + self.row-height + self.content-y > self.height {
+                    self.content-y = self.height - self.row-y(index) - self.row-height;
                 }
-                dropped(event) => {
-                    if self.card {
-                        root.move-card(Drag.card-of(event.data), row.id);
-                    } else {
-                        root.reorder(Drag.notebook-of(event.data), self.before ? index : index + 1);
+            }
+            VerticalLayout {
+                spacing: rows.row-gap;
+                alignment: start;
+                for row[index] in root.notebooks: Rectangle {
+                    height: rows.row-height;
+                    border-radius: Tokens.radius-button;
+                    background: row.selected ? Tokens.accent : (touch.has-hover ? Tokens.accent-soft : transparent);
+                    border-width: list-scope.has-focus && root.focused == index ? 3px : 0;
+                    border-color: Tokens.focus-ring;
+                    accessible-role: button;
+                    accessible-label: row.name;
+                    accessible-checked: row.selected;
+                    accessible-action-default => { root.select(index); }
+                    drop := DropArea {
+                    property <bool> card;
+                    property <bool> before;
+                    can-drop(event) => {
+                        self.card = Drag.card-of(event.data) != "";
+                        self.before = event.position.y < self.height / 2;
+                        self.card || Drag.notebook-of(event.data) != "" ? DragAction.move : DragAction.none
                     }
-                    DragAction.move
-                }
-                DragArea {
-                data: Drag.notebook-payload(row.id);
-                allow-move: true;
+                    dropped(event) => {
+                        if self.card {
+                            root.move-card(Drag.card-of(event.data), row.id);
+                        } else {
+                            root.reorder(Drag.notebook-of(event.data), self.before ? index : index + 1);
+                        }
+                        DragAction.move
+                    }
+                    DragArea {
+                    data: Drag.notebook-payload(row.id);
+                    allow-move: true;
 
-                HorizontalLayout {
-                    padding-left: 14px;
-                    padding-right: 14px;
-                    spacing: 12px;
-                    Rectangle {
-                        width: 10px;
-                        height: 10px;
-                        y: (parent.height - self.height) / 2;
-                        border-radius: 5px;
-                        background: row.colour;
-                    }
-                    Text {
-                        text: row.name;
-                        color: row.selected ? Tokens.on-accent : Tokens.text;
-                        font-size: 16px;
-                        font-weight: row.selected ? 700 : 500;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                    }
-                    Text {
-                        text: row.count;
-                        color: row.selected ? Tokens.on-accent : Tokens.muted;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                    }
-                }
-                touch := TouchArea {
-                    clicked => {
-                        root.focused = index;
-                        list-scope.focus();
-                        root.select(index);
-                    }
-                    pointer-event(event) => {
-                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                            root.open-menu(row, {
-                                x: self.absolute-position.x - root.absolute-position.x + self.mouse-x,
-                                y: self.absolute-position.y - root.absolute-position.y + self.mouse-y,
-                            });
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 12px;
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 5px;
+                            background: row.colour;
+                        }
+                        Text {
+                            text: row.name;
+                            color: row.selected ? Tokens.on-accent : Tokens.text;
+                            font-size: 16px;
+                            font-weight: row.selected ? 700 : 500;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: row.count;
+                            color: row.selected ? Tokens.on-accent : Tokens.muted;
+                            font-size: 13px;
+                            vertical-alignment: center;
                         }
                     }
-                }
-                }
-                }
-                // Where a dragged card or notebook would go.
-                if drop.has-drag && drop.card: Rectangle {
-                    border-radius: Tokens.radius-button;
-                    border-width: 3px;
-                    border-color: Tokens.accent;
-                }
-                if drop.has-drag && !drop.card: Rectangle {
-                    y: drop.before ? 0 : parent.height - self.height;
-                    height: 3px;
-                    background: Tokens.accent;
+                    touch := TouchArea {
+                        clicked => {
+                            root.focused = index;
+                            list-scope.focus();
+                            root.select(index);
+                        }
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                                root.open-menu(row, {
+                                    x: self.absolute-position.x - root.absolute-position.x + self.mouse-x,
+                                    y: self.absolute-position.y - root.absolute-position.y + self.mouse-y,
+                                });
+                            }
+                        }
+                    }
+                    }
+                    }
+                    // Where a dragged card or notebook would go.
+                    if drop.has-drag && drop.card: Rectangle {
+                        border-radius: Tokens.radius-button;
+                        border-width: 3px;
+                        border-color: Tokens.accent;
+                    }
+                    if drop.has-drag && !drop.card: Rectangle {
+                        y: drop.before ? 0 : parent.height - self.height;
+                        height: 3px;
+                        background: Tokens.accent;
+                    }
                 }
             }
         }

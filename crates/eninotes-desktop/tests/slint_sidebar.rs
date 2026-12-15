@@ -1,9 +1,10 @@
 //! The notebooks of the Slint sidebar and the dialogs they open.
 mod common;
 
-use slint::Model;
+use i_slint_backend_testing::ElementHandle;
+use slint::{ComponentHandle, Model, platform::WindowEvent};
 
-use common::shell::{answer_name, notebook, notebook_names, shell};
+use common::shell::{answer_name, centre, element, long_sidebar, notebook, notebook_names, shell};
 use eninotes_desktop::strings;
 
 #[test]
@@ -95,4 +96,28 @@ fn the_inbox_cannot_be_deleted() {
         .expect("the inbox");
     shell.window().invoke_delete_notebook(inbox.id);
     assert!(!shell.window().get_dialog_open());
+}
+
+#[test]
+fn a_long_notebook_list_scrolls_and_keeps_the_footer_in_view() {
+    let (shell, _dir) = long_sidebar();
+    let export = element(&shell, strings::EXPORT_ALL);
+    assert!(export.absolute_position().y + export.size().height <= 800.);
+    let names = notebook_names(&shell);
+    let last = names.last().unwrap();
+    assert!(
+        ElementHandle::find_by_accessible_label(shell.window(), last)
+            .next()
+            .is_none()
+    );
+    shell
+        .window()
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: centre(&element(&shell, &names[1])),
+            delta_x: 0.,
+            delta_y: -100_000.,
+        });
+    let row = element(&shell, last);
+    assert!(row.absolute_position().y + row.size().height <= export.absolute_position().y);
 }

@@ -26,6 +26,13 @@ export component Board {
     // The card the menu was opened on; by id, as cards can move under it.
     property <string> menu-id;
     property <bool> menu-pinned;
+    // Whether the cards had the keyboard when it last went to a dialog or a menu.
+    property <bool> keyboard-home;
+    changed blocked => {
+        if !root.blocked && root.keyboard-home {
+            cards-scope.focus();
+        }
+    }
 
     function open-menu(card: CardRow, at: Point) {
         root.menu-id = card.id;
@@ -160,6 +167,13 @@ export component Board {
 
         cards-scope := FocusScope {
         enabled: !root.blocked;
+        focus-gained => { root.keyboard-home = true; }
+        focus-lost(reason) => {
+            // A dialog, a menu or another window gives the keyboard back here.
+            if !root.blocked && reason != FocusReason.popup-activation && reason != FocusReason.window-activation {
+                root.keyboard-home = false;
+            }
+        }
         key-pressed(event) => {
             if event.modifiers.control && (event.text == "z" || event.text == "Z") {
                 root.undo();

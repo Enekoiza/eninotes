@@ -1,9 +1,15 @@
 //! The Slint board and sidebar driven with the keyboard (NFR-12).
 mod common;
 
-use common::shell::{card, card_titles, element, notebook_names, press, select, shell};
+use common::shell::{
+    card, card_titles, centre, click, element, long_sidebar, notebook, notebook_names, press,
+    select, shell,
+};
 use eninotes_desktop::strings;
-use slint::platform::Key;
+use slint::{
+    LogicalPosition,
+    platform::{Key, PointerEventButton},
+};
 
 #[test]
 fn arrows_move_the_focus_between_cards_and_enter_opens_one() {
@@ -100,4 +106,59 @@ fn the_menu_key_opens_the_notebook_menu() {
     press(&shell, &[], Key::DownArrow);
     press(&shell, &[], Key::Return);
     assert_eq!(shell.window().get_dialog_name(), "Casa");
+}
+
+#[test]
+fn a_closed_dialog_gives_the_keyboard_back_to_the_notebooks() {
+    let (shell, _dir) = shell();
+    select(&shell, "Casa");
+    press(&shell, &[], Key::Menu);
+    element(&shell, strings::RENAME);
+    press(&shell, &[], Key::DownArrow);
+    press(&shell, &[], Key::Return);
+    assert!(shell.window().get_dialog_open());
+    press(&shell, &[], Key::Escape);
+    assert!(!shell.window().get_dialog_open());
+    press(&shell, &[], Key::UpArrow);
+    assert_eq!(shell.window().get_focused_notebook(), 0);
+}
+
+#[test]
+fn a_closed_dialog_gives_the_keyboard_back_to_the_cards() {
+    let (shell, _dir) = shell();
+    select(&shell, "Primera");
+    shell
+        .window()
+        .invoke_rename_notebook(notebook(&shell, "Casa").unwrap().id);
+    press(&shell, &[], Key::Escape);
+    assert!(!shell.window().get_dialog_open());
+    press(&shell, &[], Key::RightArrow);
+    assert_eq!(shell.window().get_focused_card(), 1);
+}
+
+#[test]
+fn the_focused_notebook_stays_in_view_and_its_menu_opens_there() {
+    let (shell, _dir) = long_sidebar();
+    let names = notebook_names(&shell);
+    select(&shell, &names[0]);
+    for _ in 1..names.len() {
+        press(&shell, &[], Key::DownArrow);
+    }
+    assert_eq!(
+        shell.window().get_focused_notebook(),
+        names.len() as i32 - 1
+    );
+    element(&shell, names.last().unwrap());
+    while shell.window().get_focused_notebook() > 20 {
+        press(&shell, &[], Key::UpArrow);
+    }
+    let row = element(&shell, &names[20]).absolute_position();
+    press(&shell, &[], Key::Menu);
+    // A popup places its entries from its own corner, so the entry is only
+    // under this point if the menu opened on the row.
+    let entry = centre(&element(&shell, strings::RENAME));
+    let on_screen = LogicalPosition::new(row.x + 20. + entry.x, row.y + 20. + entry.y);
+    click(&shell, on_screen, PointerEventButton::Left);
+    assert!(shell.window().get_dialog_open());
+    assert_eq!(shell.window().get_dialog_name(), names[20].as_str());
 }

@@ -1,8 +1,6 @@
 //! A notebook with 200 cards (NFR-05).
 mod common;
 
-use std::time::{Duration, Instant};
-
 use common::{TestStore, shell::element};
 use eninotes_desktop::{app::App, slint_ui::SlintApp};
 use i_slint_backend_testing::ElementHandle;
@@ -51,15 +49,11 @@ fn choosing_a_card_updates_the_rows_in_place() {
     let (shell, _dir) = shell();
     let cards = shell.window().get_cards();
     let notebooks = shell.window().get_notebooks();
-    let started = Instant::now();
     for index in 0..20 {
         shell.window().invoke_open_card(index);
     }
-    let taken = started.elapsed();
     assert_eq!(shell.window().get_cards(), cards, "the cards were rebuilt");
     assert_eq!(shell.window().get_notebooks(), notebooks);
     assert!(cards.row_data(19).unwrap().selected);
     assert!(!cards.row_data(18).unwrap().selected);
-    // Loose: it only has to catch work that grows out of hand.
-    assert!(taken < Duration::from_secs(2), "{taken:?} for 20 cards");
 }

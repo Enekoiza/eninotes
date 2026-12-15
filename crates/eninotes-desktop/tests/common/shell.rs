@@ -34,6 +34,31 @@ pub fn shell() -> (SlintApp, tempfile::TempDir) {
     (shell, dir)
 }
 
+/// The app on a store with more notebooks than the sidebar can show at once.
+pub fn long_sidebar() -> (SlintApp, tempfile::TempDir) {
+    i_slint_backend_testing::init_no_event_loop();
+    let test = TestStore::new();
+    let inbox = test.inbox();
+    test.note(inbox, "Tercera", "Texto de la **tercera**.");
+    test.note(inbox, "Segunda", "Texto de la segunda.");
+    test.note(inbox, "Primera", "# Apartado\n\nTexto con `código`.");
+    for n in 0..40 {
+        test.store
+            .create_notebook(&format!("Libreta {n:02}"))
+            .unwrap();
+    }
+    let TestStore { store, dir, .. } = test;
+    let app = App::new(store)
+        .expect("load the store")
+        .with_time_zone(TimeZone::UTC);
+    let shell = SlintApp::new(app).expect("the window");
+    shell
+        .window()
+        .window()
+        .set_size(slint::LogicalSize::new(1400., 800.));
+    (shell, dir)
+}
+
 pub fn card_titles(shell: &SlintApp) -> Vec<String> {
     shell
         .window()
