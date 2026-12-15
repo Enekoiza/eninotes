@@ -99,7 +99,7 @@ struct View {
     /// The body the shown preview text was built from.
     preview_of: RefCell<Option<String>>,
     /// Whether a close was refused because the open note could not be saved; the
-    /// next close goes through.
+    /// next close goes through. Cleared by typing and once nothing is left unsaved.
     close_refused: Cell<bool>,
 }
 
@@ -238,6 +238,8 @@ impl View {
             window.set_query(app.query.as_str().into());
         }
         window.set_preview(app.tab == Tab::Preview);
+        let unsaved = app.editor.as_ref().is_some_and(|e| e.unsaved.is_some());
+        self.close_refused.set(self.close_refused.get() && unsaved);
         window.set_close_refused(self.close_refused.get());
         match app.editor.as_ref() {
             Some(editor) => {

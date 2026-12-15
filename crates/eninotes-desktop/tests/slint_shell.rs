@@ -194,6 +194,17 @@ fn closing_again_once_it_can_be_written_saves_and_closes() {
 }
 
 #[test]
+fn the_warning_goes_once_a_retry_saves_the_note() {
+    let (shell, dir) = unwritable();
+    assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
+    sql(dir.path(), "DROP TRIGGER full_disk");
+    std::thread::sleep(Duration::from_millis(1100));
+    shell.tick();
+    assert_eq!(body_of(dir.path(), "Segunda"), "Cambiado");
+    assert!(!shell.window().get_close_refused());
+}
+
+#[test]
 fn an_idle_tick_does_not_redraw() {
     let (shell, _dir) = shell();
     shell.window().set_heading("centinela".into());
