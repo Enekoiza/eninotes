@@ -74,6 +74,9 @@ pub struct App {
     pub(crate) markdown: CommonMarkCache,
     /// Card excerpts, worked out when a card is first drawn.
     excerpts: HashMap<Uuid, String>,
+    /// Goes up whenever saved notes or what the store holds are read in again,
+    /// so a view knows when to redraw outside its own callbacks.
+    revision: u64,
     /// The last thing that went wrong, shown until dismissed.
     pub(crate) error: Option<String>,
     /// Absent where there is nothing to sync with, as in most tests.
@@ -145,6 +148,7 @@ impl App {
             time_zone: TimeZone::system(),
             markdown: CommonMarkCache::default(),
             excerpts: HashMap::new(),
+            revision: 0,
             error: None,
             sync: None,
             focused: None,
@@ -304,6 +308,10 @@ impl App {
 
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn selected(&self) -> Option<Uuid> {
@@ -595,6 +603,7 @@ impl App {
         if self.trash.is_some() {
             self.load_trash();
         }
+        self.revision += 1;
     }
 
     /// The open note was changed by a pull: without unsaved typing it shows
@@ -749,6 +758,7 @@ impl App {
             return false;
         };
         self.board.set_text(id, title, body, updated_at);
+        self.revision += 1;
         self.excerpts.remove(&id);
         if let Some(editor) = self.editor.as_mut() {
             editor.unsaved = None;

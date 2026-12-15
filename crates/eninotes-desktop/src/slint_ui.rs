@@ -2,7 +2,7 @@
 //! each change, and the callbacks that change it.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -26,8 +26,6 @@ const TICK: Duration = Duration::from_millis(100);
 struct SlintWindow {
     started: Instant,
     window: slint::Weak<MainWindow>,
-    close_cancelled: Cell<bool>,
-    closing: Cell<bool>,
 }
 
 impl SlintWindow {
@@ -48,8 +46,9 @@ impl Window for SlintWindow {
         None
     }
 
+    /// Slint asks to close through its own callback, which does not run the guard.
     fn close_requested(&self) -> bool {
-        self.closing.get()
+        false
     }
 
     fn minimised(&self) -> Option<bool> {
@@ -72,9 +71,8 @@ impl Window for SlintWindow {
         self.with_window(|window| window.window().set_minimized(minimised));
     }
 
-    fn cancel_close(&self) {
-        self.close_cancelled.set(true);
-    }
+    /// The close callback never refuses; see `connect`.
+    fn cancel_close(&self) {}
 
     fn focus(&self) {
         self.with_window(|window| {
@@ -98,6 +96,8 @@ struct View {
     app: RefCell<App>,
     window: slint::Weak<MainWindow>,
     clock: SlintWindow,
+    /// The body the shown preview text was built from.
+    preview_of: RefCell<Option<String>>,
 }
 
 impl SlintApp {
@@ -109,9 +109,8 @@ impl SlintApp {
             clock: SlintWindow {
                 started: Instant::now(),
                 window: window.as_weak(),
-                close_cancelled: Cell::new(false),
-                closing: Cell::new(false),
             },
+            preview_of: RefCell::new(None),
         });
         window.set_labels(labels());
         connect(&window, &view);
@@ -157,8 +156,11 @@ impl SlintApp {
 
 impl View {
     fn tick(&self) {
+        let before = self.app.borrow().revision();
         self.app.borrow_mut().tick(&self.clock);
-        self.render();
+        if self.app.borrow().revision() != before {
+            self.render();
+        }
     }
 
     fn change(&self, action: impl FnOnce(&mut App)) {
@@ -240,7 +242,13 @@ impl View {
                 if window.get_note_body() != editor.body.as_str() {
                     window.set_note_body(editor.body.as_str().into());
                 }
-                window.set_preview_text(markdown(&editor.body));
+                if app.tab == Tab::Preview {
+                    let mut shown = self.preview_of.borrow_mut();
+                    if shown.as_deref() != Some(editor.body.as_str()) {
+                        window.set_preview_text(markdown(&editor.body));
+                        *shown = Some(editor.body.clone());
+                    }
+                }
             }
             None => window.set_note_open(false),
         }
@@ -292,16 +300,11 @@ fn connect(window: &MainWindow, view: &Rc<View>) {
     });
     let this = view.clone();
     window.window().on_close_requested(move || {
-        this.clock.closing.set(true);
-        this.clock.close_cancelled.set(false);
-        this.app.borrow_mut().guard_close(&this.clock);
-        this.clock.closing.set(false);
-        this.render();
-        if this.clock.close_cancelled.get() {
-            slint::CloseRequestResponse::KeepWindowShown
-        } else {
-            slint::CloseRequestResponse::HideWindow
-        }
+        // The capture and the dialogs that would answer the close guard are not
+        // drawn here yet: what can be saved is saved and the window closes. A
+        // capture draft stays in the store for the next start.
+        this.app.borrow_mut().flush();
+        slint::CloseRequestResponse::HideWindow
     });
 }
 

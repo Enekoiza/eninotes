@@ -6,7 +6,10 @@ use std::time::Duration;
 use common::{TestStore, body_of};
 use eninotes_desktop::{app::App, slint_ui::SlintApp};
 use jiff::tz::TimeZone;
-use slint::Model;
+use slint::{
+    ComponentHandle, Model,
+    platform::{WindowEvent, WindowEventDispatchResult},
+};
 
 /// The app on a store with three notes in the Inbox and one more notebook.
 fn shell() -> (SlintApp, tempfile::TempDir) {
@@ -109,4 +112,75 @@ fn the_search_box_keeps_what_is_typed() {
     let (shell, _dir) = shell();
     shell.window().invoke_query_edited("tercera".into());
     assert_eq!(shell.window().get_query(), "tercera");
+}
+
+fn close(shell: &SlintApp) -> WindowEventDispatchResult {
+    shell
+        .window()
+        .window()
+        .dispatch_event_with_result(WindowEvent::CloseRequested)
+        .unwrap()
+}
+
+#[test]
+fn a_kept_capture_draft_does_not_keep_the_window_open() {
+    i_slint_backend_testing::init_no_event_loop();
+    let test = TestStore::new();
+    test.store.set_setting("capture_body", "Borrador").unwrap();
+    let TestStore { store, dir, clock } = test;
+    let app = App::new(store).expect("load the store");
+    let shell = SlintApp::new(app).expect("the window");
+    assert_eq!(close(&shell), WindowEventDispatchResult::Accepted);
+    drop(shell);
+    let store = TestStore::at(dir, clock).store;
+    assert_eq!(
+        store.setting("capture_body").unwrap().as_deref(),
+        Some("Borrador")
+    );
+}
+
+#[test]
+fn closing_saves_what_was_typed() {
+    let (shell, dir) = shell();
+    shell.window().invoke_open_card(1);
+    shell.window().invoke_body_edited("Cambiado".into());
+    assert_eq!(close(&shell), WindowEventDispatchResult::Accepted);
+    assert_eq!(body_of(dir.path(), "Segunda"), "Cambiado");
+}
+
+#[test]
+fn an_idle_tick_does_not_redraw() {
+    let (shell, _dir) = shell();
+    shell.window().set_heading("centinela".into());
+    shell.tick();
+    assert_eq!(shell.window().get_heading(), "centinela");
+}
+
+#[test]
+fn a_save_on_tick_is_shown_on_its_card() {
+    let (shell, _dir) = shell();
+    shell.window().invoke_open_card(1);
+    shell.window().invoke_body_edited("Cambiado".into());
+    std::thread::sleep(Duration::from_millis(1100));
+    shell.tick();
+    let card = shell
+        .window()
+        .get_cards()
+        .iter()
+        .find(|card| card.title == "Segunda")
+        .expect("the card");
+    assert!(card.excerpt.contains("Cambiado"));
+}
+
+#[test]
+fn the_preview_is_not_rebuilt_when_the_note_is_unchanged() {
+    let (shell, _dir) = shell();
+    shell.window().invoke_open_card(0);
+    shell.window().invoke_show_preview(true);
+    let sentinel = slint::StyledText::from_plain_text("centinela");
+    shell.window().set_preview_text(sentinel.clone());
+    shell.render();
+    assert_eq!(shell.window().get_preview_text(), sentinel);
+    shell.window().invoke_body_edited("Otro".into());
+    assert_ne!(shell.window().get_preview_text(), sentinel);
 }
