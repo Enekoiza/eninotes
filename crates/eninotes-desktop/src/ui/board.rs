@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     app::App,
-    drop_target::{drop_gap, edge_scroll_speed},
+    drop_target::{Cell, drop_gap, edge_scroll_speed},
     strings,
 };
 
@@ -53,7 +53,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let zone = Rect::from_x_y_ranges(view.x_range(), ui.ctx().content_rect().y_range());
     let gap = dragged.and(pointer).filter(|p| zone.contains(*p)).map(|p| {
         let p = Pos2::new(p.x, view.y_range().clamp(p.y));
-        drop_gap(p, &(0..count).map(slot).collect::<Vec<_>>())
+        let cells: Vec<Cell> = (0..count)
+            .map(slot)
+            .map(|r| Cell {
+                left: r.left(),
+                top: r.top(),
+                right: r.right(),
+                bottom: r.bottom(),
+            })
+            .collect();
+        drop_gap(p.x, p.y, &cells)
     });
 
     let mut clicked = None;
@@ -186,7 +195,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     {
         // Scroll when the drag nears the top or bottom of the board,
         // at a speed independent of the frame rate.
-        let speed = edge_scroll_speed(pointer.y, view.y_range());
+        let speed = edge_scroll_speed(pointer.y, view.top(), view.bottom());
         if speed != 0.0 {
             let dt = ui.input(|i| i.stable_dt).min(0.1);
             ui.scroll_with_delta_animation(vec2(0.0, speed * dt), ScrollAnimation::none());
