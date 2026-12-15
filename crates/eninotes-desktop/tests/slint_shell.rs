@@ -3,40 +3,18 @@ mod common;
 
 use std::time::Duration;
 
-use common::{TestStore, body_of, sql};
+use common::{
+    TestStore, body_of,
+    shell::{card_titles, shell},
+    sql,
+};
 use eninotes_core::note::{MAX_BODY_BYTES, MAX_TITLE_CHARS};
 use eninotes_desktop::{app::App, slint_ui::SlintApp, strings};
 use i_slint_backend_testing::ElementHandle;
-use jiff::tz::TimeZone;
 use slint::{
     ComponentHandle, Model,
     platform::{PointerEventButton, WindowEvent, WindowEventDispatchResult},
 };
-
-/// The app on a store with three notes in the Inbox and one more notebook.
-fn shell() -> (SlintApp, tempfile::TempDir) {
-    i_slint_backend_testing::init_no_event_loop();
-    let test = TestStore::new();
-    let inbox = test.inbox();
-    test.note(inbox, "Tercera", "Texto de la **tercera**.");
-    test.note(inbox, "Segunda", "Texto de la segunda.");
-    test.note(inbox, "Primera", "# Apartado\n\nTexto con `código`.");
-    test.store.create_notebook("Casa").unwrap();
-    let TestStore { store, dir, .. } = test;
-    let app = App::new(store)
-        .expect("load the store")
-        .with_time_zone(TimeZone::UTC);
-    (SlintApp::new(app).expect("the window"), dir)
-}
-
-fn card_titles(shell: &SlintApp) -> Vec<String> {
-    shell
-        .window()
-        .get_cards()
-        .iter()
-        .map(|card| card.title.to_string())
-        .collect()
-}
 
 #[test]
 fn main_window_shows_notebooks_and_cards() {

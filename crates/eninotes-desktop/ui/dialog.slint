@@ -1,0 +1,91 @@
+import { Tokens } from "tokens.slint";
+import { Labels } from "models.slint";
+import { Button } from "button.slint";
+
+// A question over the window: a name to type, or something to confirm.
+export component ModalDialog {
+    in property <Labels> labels;
+    in property <string> message;
+    in property <string> accept-text;
+    in property <bool> naming;
+    in property <bool> valid;
+    in-out property <string> name;
+    callback edited(string);
+    callback accepted();
+    callback cancelled();
+
+    Rectangle {
+        background: #00000066;
+        TouchArea { }
+    }
+
+    scope := FocusScope {
+        width: 440px;
+        height: card.preferred-height;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.cancelled();
+                return accept;
+            }
+            // In a confirmation Enter presses the focused button instead.
+            if event.text == Key.Return && root.naming {
+                if root.valid {
+                    root.accepted();
+                }
+                return accept;
+            }
+            reject
+        }
+        init => { if !root.naming { self.focus(); } }
+
+        card := Rectangle {
+            background: Tokens.surface;
+            border-radius: Tokens.radius-panel;
+            VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+                Text {
+                    text: root.message;
+                    color: Tokens.text;
+                    font-size: 18px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                if root.naming: Rectangle {
+                    height: Tokens.control-height;
+                    border-radius: Tokens.radius-button;
+                    border-width: 1px;
+                    border-color: Tokens.field-border;
+                    background: Tokens.field;
+                    field := TextInput {
+                        x: 14px;
+                        width: parent.width - 28px;
+                        text <=> root.name;
+                        color: Tokens.text;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accessible-role: text-input;
+                        accessible-label: root.labels.notebook-name;
+                        init => { self.focus(); }
+                        edited => { root.edited(self.text); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: end;
+                    Button {
+                        text: root.labels.cancel;
+                        clicked => { root.cancelled(); }
+                    }
+                    Button {
+                        text: root.accept-text;
+                        fill: Tokens.accent;
+                        ink: Tokens.on-accent;
+                        active: root.valid;
+                        clicked => { root.accepted(); }
+                    }
+                }
+            }
+        }
+    }
+}

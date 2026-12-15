@@ -1,10 +1,92 @@
 import { Tokens } from "tokens.slint";
 import { NotebookRow, Labels } from "models.slint";
+import { Button } from "button.slint";
+import { Drag } from "drag.slint";
 
 export component Sidebar {
     in property <Labels> labels;
     in property <[NotebookRow]> notebooks;
+    in property <[string]> colour-names;
+    in property <bool> blocked;
+    in-out property <int> focused;
+    in property <[string]> theme-names;
+    in property <int> theme;
+    callback export(string);
+    callback import(string);
+    callback export-all();
+    callback choose-theme(int);
     callback select(int);
+    // A card dropped on a notebook, and a notebook dropped into a gap.
+    callback move-card(string, string);
+    callback reorder(string, int);
+    callback step(string, bool) -> int;
+    callback undo();
+    callback new-notebook();
+    callback rename(string);
+    callback delete(string);
+    // The index of the colour, or -1 for none.
+    callback colour(string, int);
+
+    // The notebook the menu was opened on; by id, as rows can move under it.
+    property <string> menu-id;
+    property <bool> menu-default;
+
+    function open-menu(row: NotebookRow, at: Point) {
+        root.menu-id = row.id;
+        root.menu-default = row.is-default;
+        menu.show(at);
+    }
+
+    menu := ContextMenuArea {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        Menu {
+            MenuItem {
+                title: root.labels.rename;
+                activated => { root.rename(root.menu-id); }
+            }
+            Menu {
+                title: root.labels.colour;
+                MenuItem {
+                    title: root.labels.no-colour;
+                    activated => { root.colour(root.menu-id, -1); }
+                }
+                for name[index] in root.colour-names: MenuItem {
+                    title: name;
+                    activated => { root.colour(root.menu-id, index); }
+                }
+            }
+            MenuItem {
+                title: root.labels.export;
+                activated => { root.export(root.menu-id); }
+            }
+            MenuItem {
+                title: root.labels.import;
+                activated => { root.import(root.menu-id); }
+            }
+            if !root.menu-default: MenuItem {
+                title: root.labels.delete;
+                activated => { root.delete(root.menu-id); }
+            }
+        }
+    }
+
+    theme-menu := ContextMenuArea {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        Menu {
+            for name[index] in root.theme-names: MenuItem {
+                title: name;
+                checkable: true;
+                checked: root.theme == index;
+                activated => { root.choose-theme(index); }
+            }
+        }
+    }
 
     VerticalLayout {
         spacing: 24px;
@@ -16,6 +98,41 @@ export component Sidebar {
             height: 48px;
             vertical-alignment: center;
         }
+        Button {
+            text: root.labels.new-notebook;
+            clicked => { root.new-notebook(); }
+        }
+        list-scope := FocusScope {
+        vertical-stretch: 1;
+        enabled: !root.blocked;
+        key-pressed(event) => {
+            if event.modifiers.control && (event.text == "z" || event.text == "Z") {
+                root.undo();
+                return accept;
+            }
+            if root.notebooks.length == 0 {
+                return reject;
+            }
+            root.focused = max(0, min(root.focused, root.notebooks.length - 1));
+            if event.modifiers.alt && (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                root.focused = root.step(root.notebooks[root.focused].id, event.text == Key.DownArrow);
+            } else if event.text == Key.UpArrow {
+                root.focused = max(0, root.focused - 1);
+            } else if event.text == Key.DownArrow {
+                root.focused = min(root.notebooks.length - 1, root.focused + 1);
+            } else if event.text == Key.Return || event.text == " " {
+                root.select(root.focused);
+            } else if event.text == Key.Menu || (event.modifiers.shift && event.text == Key.F10) {
+                root.open-menu(root.notebooks[root.focused], {
+                    x: self.absolute-position.x - root.absolute-position.x + 20px,
+                    y: self.absolute-position.y - root.absolute-position.y + root.focused * (Tokens.control-height + 4px) + 20px,
+                });
+            } else {
+                return reject;
+            }
+            accept
+        }
+
         VerticalLayout {
             spacing: 4px;
             alignment: start;
@@ -23,10 +140,32 @@ export component Sidebar {
                 height: Tokens.control-height;
                 border-radius: Tokens.radius-button;
                 background: row.selected ? Tokens.accent : (touch.has-hover ? Tokens.accent-soft : transparent);
+                border-width: list-scope.has-focus && root.focused == index ? 3px : 0;
+                border-color: Tokens.focus-ring;
                 accessible-role: button;
                 accessible-label: row.name;
                 accessible-checked: row.selected;
                 accessible-action-default => { root.select(index); }
+                drop := DropArea {
+                property <bool> card;
+                property <bool> before;
+                can-drop(event) => {
+                    self.card = Drag.card-of(event.data) != "";
+                    self.before = event.position.y < self.height / 2;
+                    self.card || Drag.notebook-of(event.data) != "" ? DragAction.move : DragAction.none
+                }
+                dropped(event) => {
+                    if self.card {
+                        root.move-card(Drag.card-of(event.data), row.id);
+                    } else {
+                        root.reorder(Drag.notebook-of(event.data), self.before ? index : index + 1);
+                    }
+                    DragAction.move
+                }
+                DragArea {
+                data: Drag.notebook-payload(row.id);
+                allow-move: true;
+
                 HorizontalLayout {
                     padding-left: 14px;
                     padding-right: 14px;
@@ -54,7 +193,51 @@ export component Sidebar {
                         vertical-alignment: center;
                     }
                 }
-                touch := TouchArea { clicked => { root.select(index); } }
+                touch := TouchArea {
+                    clicked => {
+                        root.focused = index;
+                        list-scope.focus();
+                        root.select(index);
+                    }
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                            root.open-menu(row, {
+                                x: self.absolute-position.x - root.absolute-position.x + self.mouse-x,
+                                y: self.absolute-position.y - root.absolute-position.y + self.mouse-y,
+                            });
+                        }
+                    }
+                }
+                }
+                }
+                // Where a dragged card or notebook would go.
+                if drop.has-drag && drop.card: Rectangle {
+                    border-radius: Tokens.radius-button;
+                    border-width: 3px;
+                    border-color: Tokens.accent;
+                }
+                if drop.has-drag && !drop.card: Rectangle {
+                    y: drop.before ? 0 : parent.height - self.height;
+                    height: 3px;
+                    background: Tokens.accent;
+                }
+            }
+        }
+        }
+        VerticalLayout {
+            spacing: 8px;
+            theme-button := Button {
+                text: root.labels.theme;
+                clicked => {
+                    theme-menu.show({
+                        x: self.absolute-position.x - root.absolute-position.x,
+                        y: self.absolute-position.y - root.absolute-position.y,
+                    });
+                }
+            }
+            Button {
+                text: root.labels.export-all;
+                clicked => { root.export-all(); }
             }
         }
     }

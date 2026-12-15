@@ -1,4 +1,5 @@
-// The design tokens of the "B · Tarjetas" mock-up.
+// The design tokens of the "B · Tarjetas" mock-up, and a dark set derived from them.
+import { Palette } from "std-widgets.slint";
 import "../assets/fonts/Figtree-Regular.ttf";
 import "../assets/fonts/Figtree-Medium.ttf";
 import "../assets/fonts/Figtree-SemiBold.ttf";
@@ -6,20 +7,24 @@ import "../assets/fonts/Figtree-Bold.ttf";
 import "../assets/fonts/Figtree-ExtraBold.ttf";
 
 export global Tokens {
+    // As in `Theme::ALL`: the system's, light or dark.
+    in property <int> theme;
+    out property <bool> dark: root.theme == 2 || (root.theme == 0 && Palette.color-scheme == ColorScheme.dark);
     out property <string> font: "Figtree";
-    out property <color> backdrop: #DFECFA;
-    out property <color> text: #10233F;
-    out property <color> muted: #47597A;
-    out property <color> accent: #1C56AC;
-    out property <color> on-accent: #FFFFFF;
-    out property <color> accent-soft: #E1ECFB;
-    out property <color> field: #F4F9FF;
-    out property <color> field-border: #A9C4E6;
-    out property <color> surface: #FFFFFF;
-    out property <color> segment: #E9F1FB;
-    out property <color> highlight: #FFD564;
-    out property <color> badge: #FFE9AE;
-    out property <color> danger: #B3261E;
+    out property <color> backdrop: root.dark ? #0E1624 : #DFECFA;
+    out property <color> text: root.dark ? #E8F0FC : #10233F;
+    out property <color> muted: root.dark ? #A9BAD6 : #47597A;
+    out property <color> accent: root.dark ? #7FB0F5 : #1C56AC;
+    out property <color> on-accent: root.dark ? #0B1930 : #FFFFFF;
+    out property <color> accent-soft: root.dark ? #243A5C : #E1ECFB;
+    out property <color> field: root.dark ? #16243A : #F4F9FF;
+    out property <color> field-border: root.dark ? #3A5579 : #A9C4E6;
+    out property <color> surface: root.dark ? #18233A : #FFFFFF;
+    out property <color> segment: root.dark ? #1D2C45 : #E9F1FB;
+    out property <color> highlight: root.dark ? #7A5E10 : #FFD564;
+    out property <color> badge: root.dark ? #5A4716 : #FFE9AE;
+    out property <color> danger: root.dark ? #FF8A80 : #B3261E;
+    out property <color> focus-ring: root.dark ? #FFD564 : #B98000;
     out property <length> radius-button: 14px;
     out property <length> radius-card: 18px;
     out property <length> radius-panel: 24px;

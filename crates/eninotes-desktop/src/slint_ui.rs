@@ -17,7 +17,12 @@ use crate::{
     window::{Repaint, Window},
 };
 
+mod board;
+mod dialog;
+mod drag;
+mod foot;
 mod markdown;
+mod sidebar;
 
 use markdown::markdown;
 
@@ -123,6 +128,9 @@ impl SlintApp {
             close_refused: Cell::new(false),
         });
         window.set_labels(labels());
+        window.set_colour_names(sidebar::colour_names());
+        window.set_theme_names(foot::theme_names());
+        drag::connect(&window);
         connect(&window, &view);
         view.render();
         Ok(Self { window, view })
@@ -172,9 +180,16 @@ impl SlintApp {
 
 impl View {
     fn tick(&self) {
-        let before = self.app.borrow().revision();
-        self.app.borrow_mut().tick(&self.clock);
-        if self.app.borrow().revision() != before {
+        // The timer keeps firing inside the folder dialog's own event loop,
+        // while the callback that opened it still holds the app.
+        let Ok(mut app) = self.app.try_borrow_mut() else {
+            return;
+        };
+        let before = app.revision();
+        app.tick(&self.clock);
+        let changed = app.revision() != before;
+        drop(app);
+        if changed {
             self.render();
         }
     }
@@ -206,6 +221,8 @@ impl View {
             .notebooks
             .iter()
             .map(|notebook| NotebookRow {
+                id: notebook.id.to_string().into(),
+                is_default: notebook.is_default,
                 name: notebook.name.as_str().into(),
                 count: app.counts.get(&notebook.id).copied().unwrap_or(0) as i32,
                 selected: notebook.id == app.notebook,
@@ -232,12 +249,22 @@ impl View {
                 note.title.as_str()
             };
             cards.push(CardRow {
+                id: note.id.to_string().into(),
+                pinned: note.pinned,
                 title: title.into(),
                 excerpt: excerpt.into(),
                 date: strings::date_time(&note.updated_at, &zone).into(),
                 selected: selected == Some(note.id),
                 from_claude: note.from_mcp,
             });
+        }
+        let targets: Vec<NotebookRow> = notebooks
+            .iter()
+            .filter(|row| !row.selected)
+            .cloned()
+            .collect();
+        if let Some(model) = rows_if_changed(window.get_move_targets(), targets) {
+            window.set_move_targets(model);
         }
         if let Some(model) = rows_if_changed(window.get_notebooks(), notebooks) {
             window.set_notebooks(model);
@@ -246,6 +273,8 @@ impl View {
             window.set_cards(model);
         }
         window.set_heading(heading.into());
+        dialog::render(&window, app.dialog.as_ref());
+        foot::render(&window, &app);
         if window.get_query() != app.query.as_str() {
             window.set_query(app.query.as_str().into());
         }
@@ -284,6 +313,10 @@ fn connect(window: &MainWindow, view: &Rc<View>) {
             }
         });
     });
+    board::connect(window, view);
+    sidebar::connect(window, view);
+    dialog::connect(window, view);
+    foot::connect(window, view);
     let this = view.clone();
     window.on_open_card(move |index| {
         this.change(|app| {
@@ -336,17 +369,21 @@ fn connect(window: &MainWindow, view: &Rc<View>) {
     });
 }
 
-/// A model with `rows`, or nothing if what is shown already is those.
+/// Puts `rows` in the model shown, row by row, so that only what changed is
+/// drawn again. A new model is returned if there are more or fewer rows.
 fn rows_if_changed<T: Clone + PartialEq + 'static>(
     shown: ModelRc<T>,
     rows: Vec<T>,
 ) -> Option<ModelRc<T>> {
-    let unchanged = shown.row_count() == rows.len()
-        && rows
-            .iter()
-            .enumerate()
-            .all(|(i, row)| shown.row_data(i).as_ref() == Some(row));
-    (!unchanged).then(|| ModelRc::new(VecModel::from(rows)))
+    if shown.row_count() != rows.len() {
+        return Some(ModelRc::new(VecModel::from(rows)));
+    }
+    for (index, row) in rows.into_iter().enumerate() {
+        if shown.row_data(index).as_ref() != Some(&row) {
+            shown.set_row_data(index, row);
+        }
+    }
+    None
 }
 
 /// `#RRGGBB`.
@@ -375,5 +412,22 @@ fn labels() -> Labels {
         claude: strings::FROM_CLAUDE_BADGE.into(),
         empty_board: SharedString::new(),
         close_unsaved: strings::CLOSE_UNSAVED.into(),
+        notebook_name: strings::NOTEBOOK_NAME.into(),
+        rename: strings::RENAME.into(),
+        colour: strings::COLOUR.into(),
+        no_colour: strings::NO_COLOUR.into(),
+        delete: strings::DELETE.into(),
+        cancel: strings::CANCEL.into(),
+        pin: strings::PIN.into(),
+        unpin: strings::UNPIN.into(),
+        pinned: strings::PINNED.into(),
+        duplicate: strings::DUPLICATE.into(),
+        move_to: strings::MOVE_TO.into(),
+        drop_here: strings::DROP_HERE.into(),
+        export: strings::EXPORT.into(),
+        import: strings::IMPORT.into(),
+        export_all: strings::EXPORT_ALL.into(),
+        theme: strings::THEME.into(),
+        dismiss: strings::DISMISS.into(),
     }
 }
