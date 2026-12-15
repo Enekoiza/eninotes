@@ -57,7 +57,12 @@ pub(super) fn connect(window: &MainWindow, view: &Rc<View>) {
                 app.move_notebook(id, gap);
             }
         });
-        let app = this.app.borrow();
+        let Ok(app) = this.app.try_borrow() else {
+            return this
+                .window
+                .upgrade()
+                .map_or(0, |w| w.get_focused_notebook());
+        };
         let index = app.notebooks.iter().position(|n| n.id.to_string() == *id);
         index.map_or(0, |i| i as i32)
     });

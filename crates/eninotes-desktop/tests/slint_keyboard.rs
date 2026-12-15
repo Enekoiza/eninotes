@@ -162,3 +162,29 @@ fn the_focused_notebook_stays_in_view_and_its_menu_opens_there() {
     assert!(shell.window().get_dialog_open());
     assert_eq!(shell.window().get_dialog_name(), names[20].as_str());
 }
+
+#[test]
+fn the_focus_ring_stays_on_a_card_when_the_board_gets_shorter() {
+    let (shell, _dir) = shell();
+    select(&shell, "Primera");
+    press(&shell, &[], Key::RightArrow);
+    press(&shell, &[], Key::RightArrow);
+    assert_eq!(shell.window().get_focused_card(), 2);
+    shell
+        .window()
+        .invoke_delete_card(card(&shell, "Tercera").id);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(shell.window().get_focused_card(), 1);
+}
+
+#[test]
+fn the_focus_ring_stays_on_a_notebook_when_the_list_gets_shorter() {
+    let (shell, _dir) = shell();
+    select(&shell, "Casa");
+    assert_eq!(shell.window().get_focused_notebook(), 1);
+    let casa = notebook(&shell, "Casa").unwrap();
+    shell.window().invoke_delete_notebook(casa.id);
+    shell.window().invoke_dialog_accept_pressed();
+    slint::platform::update_timers_and_animations();
+    assert_eq!(shell.window().get_focused_notebook(), 0);
+}

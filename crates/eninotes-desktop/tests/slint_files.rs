@@ -5,7 +5,10 @@ use std::{path::Path, rc::Rc};
 
 use common::shell::{card_titles, centre, click, element, notebook, shell};
 use eninotes_desktop::{slint_ui::SlintApp, slint_ui::Tokens, strings};
-use slint::{ComponentHandle, platform::PointerEventButton};
+use slint::{
+    ComponentHandle, Model,
+    platform::{PointerEventButton, WindowEvent, WindowEventDispatchResult},
+};
 
 /// Answers the folder dialog with `folder`.
 fn pick(shell: &SlintApp, folder: Option<&Path>) {
@@ -81,6 +84,35 @@ fn a_tick_while_the_folder_dialog_is_open_is_ignored() {
         }))
     });
     shell.window().invoke_export_all();
+}
+
+#[test]
+fn a_callback_while_the_folder_dialog_is_open_is_ignored() {
+    let (shell, _dir) = shell();
+    let cards = card_titles(&shell);
+    let card_id = shell.window().get_cards().row_data(0).expect("a card").id;
+    let shell = Rc::new(shell);
+    let inside = Rc::downgrade(&shell);
+    shell.change(|app| {
+        app.set_folder_picker(Box::new(move || {
+            let shell = inside.upgrade().expect("the window");
+            shell.window().invoke_select_notebook(1);
+            shell.render();
+            let at = shell.window().invoke_step_card(card_id.clone(), true);
+            assert_eq!(at, shell.window().get_focused_card());
+            let closed = shell
+                .window()
+                .window()
+                .dispatch_event_with_result(WindowEvent::CloseRequested)
+                .unwrap();
+            assert_eq!(closed, WindowEventDispatchResult::Rejected);
+            None
+        }))
+    });
+    shell.window().invoke_export_all();
+    assert!(notebook(&shell, "Entrada").unwrap().selected);
+    assert_eq!(card_titles(&shell), cards);
+    assert!(!shell.window().get_close_refused());
 }
 
 #[test]

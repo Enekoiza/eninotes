@@ -194,8 +194,15 @@ impl View {
         }
     }
 
+    /// A callback that arrives while another still holds the app (a nested event
+    /// loop such as the folder dialog's) is dropped, and the user can do it again.
     fn change(&self, action: impl FnOnce(&mut App)) {
-        action(&mut self.app.borrow_mut());
+        let Ok(mut app) = self.app.try_borrow_mut() else {
+            tracing::warn!("ignored an action while another was still running");
+            return;
+        };
+        action(&mut app);
+        drop(app);
         self.render();
     }
 
@@ -216,7 +223,10 @@ impl View {
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        let mut app = self.app.borrow_mut();
+        // The callback that holds the app renders when it finishes.
+        let Ok(mut app) = self.app.try_borrow_mut() else {
+            return;
+        };
         let notebooks: Vec<NotebookRow> = app
             .notebooks
             .iter()
@@ -356,8 +366,14 @@ fn connect(window: &MainWindow, view: &Rc<View>) {
         // The dialogs that would answer the close guard are not drawn here yet:
         // what can be saved is saved. A note that cannot be written keeps the
         // window open once, with a warning; closing again gives it up. A capture
-        // draft stays in the store for the next start.
-        if this.app.borrow_mut().flush() || this.close_refused.replace(true) {
+        // draft stays in the store for the next start. A close while the app is
+        // busy is refused; the next one goes through normally.
+        let Ok(mut app) = this.app.try_borrow_mut() else {
+            return slint::CloseRequestResponse::KeepWindowShown;
+        };
+        let flushed = app.flush();
+        drop(app);
+        if flushed || this.close_refused.replace(true) {
             return slint::CloseRequestResponse::HideWindow;
         }
         // Minimised, the warning would not be seen.

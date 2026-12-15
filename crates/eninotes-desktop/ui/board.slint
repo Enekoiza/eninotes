@@ -34,6 +34,11 @@ export component Board {
         }
     }
 
+    // A shorter list keeps the ring on a row.
+    changed cards => {
+        root.focused = max(0, min(root.focused, root.cards.length - 1));
+    }
+
     function open-menu(card: CardRow, at: Point) {
         root.menu-id = card.id;
         root.menu-pinned = card.pinned;
@@ -153,14 +158,25 @@ export component Board {
             DragAction.move
         }
 
-        // Scrolls while a drag is held near the top or bottom edge.
+        // Scrolls while a drag is held near the top or bottom edge, by the time that
+        // really passed since the last step (at most 100 ms), as egui does.
         property <float> speed: self.has-drag ? Drag.scroll-speed(self.pointer-y, self.height) : 0;
+        property <bool> scrolling: self.speed != 0;
+        property <duration> scrolled-at;
+        changed scrolling => {
+            if self.scrolling {
+                self.scrolled-at = animation-tick();
+            }
+        }
         Timer {
             interval: 16ms;
-            running: drop.speed != 0;
+            running: drop.scrolling;
             triggered => {
+                let now = animation-tick();
+                let elapsed = max(0ms, min(100ms, now - drop.scrolled-at));
+                drop.scrolled-at = now;
                 flick.content-y = min(0px, max(flick.height - flick.content-height,
-                    flick.content-y + drop.speed * 16ms / 1s * 1px));
+                    flick.content-y + drop.speed * elapsed / 1s * 1px));
                 drop.measure();
             }
         }

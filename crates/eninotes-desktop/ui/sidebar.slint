@@ -38,6 +38,11 @@ export component Sidebar {
         }
     }
 
+    // A shorter list keeps the ring on a row.
+    changed notebooks => {
+        root.focused = max(0, min(root.focused, root.notebooks.length - 1));
+    }
+
     function open-menu(row: NotebookRow, at: Point) {
         root.menu-id = row.id;
         root.menu-default = row.is-default;
@@ -109,8 +114,23 @@ export component Sidebar {
             text: root.labels.new-notebook;
             clicked => { root.new-notebook(); }
         }
-        list-scope := FocusScope {
+        list-drop := DropArea {
         vertical-stretch: 1;
+        // Where a dragged notebook would go; gaps count it in its place.
+        property <int> gap;
+        can-drop(event) => {
+            if Drag.notebook-of(event.data) == "" {
+                return DragAction.none;
+            }
+            self.gap = rows.gap-at(event.position.y);
+            DragAction.move
+        }
+        dropped(event) => {
+            root.reorder(Drag.notebook-of(event.data), self.gap);
+            DragAction.move
+        }
+
+        list-scope := FocusScope {
         enabled: !root.blocked;
         focus-gained => { root.keyboard-home = true; }
         focus-lost(reason) => {
@@ -166,6 +186,11 @@ export component Sidebar {
                     self.content-y = self.height - self.row-y(index) - self.row-height;
                 }
             }
+            // The gap under `y` (in the list): rows whose centre is above it, as egui counts them.
+            function gap-at(y: length) -> int {
+                return max(0, min(root.notebooks.length,
+                    ceil((y - self.content-y - self.row-height / 2) / (self.row-height + self.row-gap))));
+            }
             VerticalLayout {
                 spacing: rows.row-gap;
                 alignment: start;
@@ -180,19 +205,13 @@ export component Sidebar {
                     accessible-checked: row.selected;
                     accessible-action-default => { root.select(index); }
                     drop := DropArea {
-                    property <bool> card;
-                    property <bool> before;
+                    // While the list holds a notebook drag, the drop goes past the rows to it.
+                    enabled: !list-drop.has-drag;
                     can-drop(event) => {
-                        self.card = Drag.card-of(event.data) != "";
-                        self.before = event.position.y < self.height / 2;
-                        self.card || Drag.notebook-of(event.data) != "" ? DragAction.move : DragAction.none
+                        Drag.card-of(event.data) != "" ? DragAction.move : DragAction.none
                     }
                     dropped(event) => {
-                        if self.card {
-                            root.move-card(Drag.card-of(event.data), row.id);
-                        } else {
-                            root.reorder(Drag.notebook-of(event.data), self.before ? index : index + 1);
-                        }
+                        root.move-card(Drag.card-of(event.data), row.id);
                         DragAction.move
                     }
                     DragArea {
@@ -243,19 +262,23 @@ export component Sidebar {
                     }
                     }
                     }
-                    // Where a dragged card or notebook would go.
-                    if drop.has-drag && drop.card: Rectangle {
+                    // The notebook a dragged card would go to.
+                    if drop.has-drag: Rectangle {
                         border-radius: Tokens.radius-button;
                         border-width: 3px;
                         border-color: Tokens.accent;
                     }
-                    if drop.has-drag && !drop.card: Rectangle {
-                        y: drop.before ? 0 : parent.height - self.height;
-                        height: 3px;
-                        background: Tokens.accent;
-                    }
                 }
             }
+        }
+        }
+        if list-drop.has-drag: Rectangle {
+            x: 0;
+            width: parent.width;
+            height: 3px;
+            y: max(0px, min(parent.height - self.height,
+                rows.content-y + rows.row-y(list-drop.gap) - rows.row-gap / 2 - self.height / 2));
+            background: Tokens.accent;
         }
         }
         VerticalLayout {

@@ -21,7 +21,9 @@ pub(super) fn connect(window: &MainWindow, view: &Rc<View>) {
     let this = view.clone();
     window.on_step_card(move |id, down| {
         with_id(&this, &id, |app, id| app.step_note(id, down));
-        let app = this.app.borrow();
+        let Ok(app) = this.app.try_borrow() else {
+            return this.window.upgrade().map_or(0, |w| w.get_focused_card());
+        };
         let index = app
             .board
             .notes()
