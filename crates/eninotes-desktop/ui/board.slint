@@ -1,0 +1,131 @@
+import { Tokens } from "tokens.slint";
+import { CardRow, Labels } from "models.slint";
+
+export component Board {
+    in property <Labels> labels;
+    in property <[CardRow]> cards;
+    in property <string> heading;
+    in-out property <string> query;
+    callback open(int);
+    callback new-note();
+    callback query-edited(string);
+
+    VerticalLayout {
+        spacing: 20px;
+        Rectangle {
+            height: 48px;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: Tokens.field-border;
+            background: Tokens.field;
+            search := TextInput {
+                x: 16px;
+                width: parent.width - 32px;
+                text <=> root.query;
+                color: Tokens.text;
+                font-size: 16px;
+                vertical-alignment: center;
+                accessible-role: text-input;
+                accessible-label: root.labels.search;
+                edited => { root.query-edited(self.text); }
+            }
+            Text {
+                x: 16px;
+                visible: root.query == "";
+                text: root.labels.search;
+                color: Tokens.muted;
+                font-size: 16px;
+                vertical-alignment: center;
+                height: parent.height;
+            }
+        }
+        HorizontalLayout {
+            height: 48px;
+            spacing: 12px;
+            Text {
+                text: root.heading;
+                color: Tokens.text;
+                font-size: 30px;
+                font-weight: 800;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle {
+                width: 150px;
+                height: Tokens.control-height;
+                border-radius: Tokens.radius-button;
+                background: Tokens.highlight;
+                accessible-role: button;
+                accessible-label: root.labels.new-note;
+                accessible-action-default => { root.new-note(); }
+                Text {
+                    text: root.labels.new-note;
+                    color: Tokens.text;
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+                TouchArea { clicked => { root.new-note(); } }
+            }
+        }
+        Flickable {
+            property <length> gap: 16px;
+            property <int> columns: max(1, floor((self.width + gap) / (230px + gap)));
+            property <length> card-width: (self.width - (columns - 1) * gap) / columns;
+            property <length> card-height: 220px;
+            property <int> rows: ceil(root.cards.length / columns);
+            content-height: max(self.height, rows * (card-height + gap));
+            for card[index] in root.cards: Rectangle {
+                x: mod(index, parent.columns) * (parent.card-width + parent.gap);
+                y: floor(index / parent.columns) * (parent.card-height + parent.gap);
+                width: parent.card-width;
+                height: parent.card-height;
+                border-radius: Tokens.radius-card;
+                background: card.selected ? Tokens.accent : Tokens.surface;
+                accessible-role: button;
+                accessible-label: card.title;
+                accessible-checked: card.selected;
+                accessible-action-default => { root.open(index); }
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 8px;
+                    Text {
+                        text: card.title;
+                        color: card.selected ? Tokens.on-accent : Tokens.text;
+                        font-size: 17px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: card.excerpt;
+                        color: card.selected ? Tokens.accent-soft : Tokens.muted;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        vertical-alignment: top;
+                        vertical-stretch: 1;
+                    }
+                    HorizontalLayout {
+                        Text {
+                            text: card.date;
+                            color: card.selected ? Tokens.accent-soft : Tokens.muted;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+                        if card.from-claude: Rectangle {
+                            width: 64px;
+                            height: 24px;
+                            border-radius: 12px;
+                            background: Tokens.badge;
+                            Text {
+                                text: root.labels.claude;
+                                color: Tokens.text;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+                        }
+                    }
+                }
+                TouchArea { clicked => { root.open(index); } }
+            }
+        }
+    }
+}

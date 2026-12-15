@@ -12,8 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::Context;
 use eninotes_desktop::update::{LiveUpdates, UpdateService, UpdateState};
+use eninotes_desktop::window::Repaint;
 
 /// Answers every request with the same response, and counts them.
 struct Server {
@@ -96,7 +96,7 @@ fn updates_for(url: &str) -> LiveUpdates {
     LiveUpdates::start(
         config_for(url),
         "0.1.0".parse().unwrap(),
-        Context::default(),
+        Repaint::new(|| {}),
     )
 }
 

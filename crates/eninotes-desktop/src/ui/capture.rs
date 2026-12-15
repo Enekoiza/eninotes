@@ -2,7 +2,7 @@
 
 use std::{sync::atomic::Ordering, time::Duration};
 
-use eframe::egui::{Button, Context, Id, Key, Modal, Modifiers, TextEdit, Ui, ViewportCommand};
+use eframe::egui::{Button, Context, Id, Key, Modal, Modifiers, TextEdit, Ui};
 use eninotes_core::note::{BodySize, MAX_TITLE_CHARS, body_size};
 
 use super::editor::Limited;
@@ -10,6 +10,7 @@ use crate::{
     app::App,
     store::{Result, Store},
     strings,
+    window::Window,
 };
 
 /// The highlight blinks for this long and then stays...
@@ -59,14 +60,14 @@ impl Capture {
     }
 
     /// Writes the draft, at most once every [`DRAFT_SECONDS`].
-    fn keep_draft(&mut self, app: &mut App, ctx: &Context) {
+    fn keep_draft(&mut self, app: &mut App, window: &dyn Window) {
         if !self.unsaved {
             return;
         }
-        let now = ctx.input(|i| i.time);
+        let now = window.time();
         let wait = self.written_at.map_or(0.0, |at| DRAFT_SECONDS - (now - at));
         if wait > 0.0 {
-            ctx.request_repaint_after(Duration::from_secs_f64(wait));
+            window.request_repaint_after(Duration::from_secs_f64(wait));
             return;
         }
         app.keep_draft(&self.title, &self.body);
@@ -86,15 +87,15 @@ impl Capture {
     }
 
     /// Whether to draw the highlight in this frame.
-    fn highlighted(&mut self, ctx: &Context) -> bool {
+    fn highlighted(&mut self, window: &dyn Window) -> bool {
         if !self.highlight {
             return false;
         }
-        let now = ctx.input(|i| i.time);
+        let now = window.time();
         let elapsed = now - *self.highlight_since.get_or_insert(now);
         if elapsed < BLINK_SECONDS {
             let next = PHASE_SECONDS - elapsed % PHASE_SECONDS;
-            ctx.request_repaint_after(Duration::from_secs_f64(next));
+            window.request_repaint_after(Duration::from_secs_f64(next));
         }
         lit(elapsed)
     }
@@ -107,23 +108,23 @@ pub(crate) fn keep(store: &Store, title: &str, body: &str) -> Result<()> {
 }
 
 /// Opens the capture if it has been asked for. Runs even while minimised.
-pub fn poll(app: &mut App, ctx: &Context) {
+pub fn poll(app: &mut App, window: &dyn Window) {
     if !app.capture_requested.swap(false, Ordering::SeqCst) {
         return;
     }
-    let minimised = ctx.input(|i| i.viewport().minimized) == Some(true);
+    let minimised = window.minimised() == Some(true);
     if minimised {
         // eframe draws nothing while minimised, so the window comes back.
-        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        window.set_minimised(false);
     }
-    ctx.send_viewport_cmd(ViewportCommand::Focus);
+    window.focus();
     // Asking again keeps what was already typed.
     let capture = app.capture.get_or_insert_with(|| Capture {
         was_minimised: minimised,
         ..Default::default()
     });
     capture.focus = true;
-    ctx.request_repaint();
+    window.request_repaint();
 }
 
 enum Answer {
@@ -167,7 +168,7 @@ pub fn show(app: &mut App, ctx: &Context) {
     }
     app.keep_draft("", "");
     if capture.was_minimised {
-        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        ctx.set_minimised(true);
     }
     ctx.request_repaint();
 }

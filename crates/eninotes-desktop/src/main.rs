@@ -1,13 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
-
 use eframe::egui::ViewportBuilder;
 use eninotes_desktop::{
     app::App,
-    logging, strings,
+    logging,
+    startup::{data_dir, show_error},
+    strings,
     sync::LiveSync,
     update::{LiveUpdates, release_config},
+    window::repaint_of,
 };
 #[cfg(windows)]
 use eninotes_sync::{MCP_KEY_SERVICE, WindowsMcpKeys};
@@ -32,8 +33,8 @@ fn main() -> eframe::Result {
         strings::WINDOW_TITLE,
         options,
         Box::new(move |cc| {
-            app.enable_hotkey(&cc.egui_ctx);
-            let sync = LiveSync::start(database, cc.egui_ctx.clone());
+            app.enable_hotkey(repaint_of(&cc.egui_ctx));
+            let sync = LiveSync::start(database, repaint_of(&cc.egui_ctx));
             let app = app.with_sync(Box::new(sync));
             let app = offer_mcp(app);
             // A development build would offer the published installer over itself.
@@ -43,7 +44,8 @@ fn main() -> eframe::Result {
                 let version = env!("CARGO_PKG_VERSION")
                     .parse()
                     .expect("the package version is valid");
-                let updates = LiveUpdates::start(release_config(), version, cc.egui_ctx.clone());
+                let updates =
+                    LiveUpdates::start(release_config(), version, repaint_of(&cc.egui_ctx));
                 app.with_updates(Box::new(updates), Box::new(Timestamp::now))
             };
             Ok(Box::new(app))
@@ -57,7 +59,7 @@ fn offer_mcp(app: App) -> App {
     let keys = WindowsMcpKeys::new(MCP_KEY_SERVICE);
     let folder = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(PathBuf::from))
+        .and_then(|exe| exe.parent().map(std::path::PathBuf::from))
         .unwrap_or_default();
     app.with_mcp(Box::new(keys), folder.join("eninotes-mcp.exe"))
 }
@@ -66,23 +68,4 @@ fn offer_mcp(app: App) -> App {
 #[cfg(not(windows))]
 fn offer_mcp(app: App) -> App {
     app
-}
-
-/// There is no window yet, so the system shows the message.
-fn show_error(message: &str) {
-    rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Error)
-        .set_title(strings::WINDOW_TITLE)
-        .set_description(message)
-        .set_buttons(rfd::MessageButtons::Ok)
-        .show();
-}
-
-/// `%LOCALAPPDATA%\Eninotes`, or `ENINOTES_DATA_DIR` for trying things out.
-fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("ENINOTES_DATA_DIR") {
-        return dir.into();
-    }
-    let local = std::env::var_os("LOCALAPPDATA").unwrap_or_else(|| ".".into());
-    PathBuf::from(local).join("Eninotes")
 }

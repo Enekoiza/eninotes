@@ -7,8 +7,8 @@ use std::{
     time::Duration,
 };
 
+use crate::window::Repaint;
 use cargo_packager_updater::{Config, Update, UpdaterBuilder, semver::Version};
-use eframe::egui::Context;
 
 /// Where the update stands, as far as the user needs to know.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,13 +81,13 @@ struct Inner {
 pub struct LiveUpdates {
     config: Config,
     current: Version,
-    context: Context,
+    context: Repaint,
     inner: Arc<Mutex<Inner>>,
 }
 
 impl LiveUpdates {
     /// `current` is the version that is running.
-    pub fn start(config: Config, current: Version, context: Context) -> Self {
+    pub fn start(config: Config, current: Version, context: Repaint) -> Self {
         Self {
             config,
             current,

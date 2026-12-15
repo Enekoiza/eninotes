@@ -2,12 +2,12 @@
 
 use std::{any::TypeId, ops::Range};
 
-use eframe::egui::{Context, ScrollArea, TextBuffer, TextEdit, Ui, text::CharIndex};
+use eframe::egui::{ScrollArea, TextBuffer, TextEdit, Ui, text::CharIndex};
 use egui_commonmark::CommonMarkViewer;
 use eninotes_core::note::{BodySize, MAX_BODY_BYTES, MAX_TITLE_CHARS, Note, body_size};
 use uuid::Uuid;
 
-use crate::{app::App, strings};
+use crate::{app::App, strings, window::Window};
 
 /// Saved after a pause this long...
 const PAUSE_SECONDS: f64 = 0.5;
@@ -50,11 +50,11 @@ impl Editor {
 }
 
 /// Saves the open note once it is due, and wakes the app up for it.
-pub fn autosave(app: &mut App, ctx: &Context) {
+pub fn autosave(app: &mut App, window: &dyn Window) {
     let Some((since, last)) = app.editor.as_ref().and_then(|e| e.unsaved) else {
         return;
     };
-    let now = ctx.input(|i| i.time);
+    let now = window.time();
     let due = (last + PAUSE_SECONDS).min(since + LONGEST_SECONDS);
     if now >= due {
         if !app.flush()
@@ -62,10 +62,10 @@ pub fn autosave(app: &mut App, ctx: &Context) {
         {
             // Try again after another pause, not on every frame.
             editor.unsaved = Some((now, now));
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(PAUSE_SECONDS));
+            window.request_repaint_after(std::time::Duration::from_secs_f64(PAUSE_SECONDS));
         }
     } else {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(due - now));
+        window.request_repaint_after(std::time::Duration::from_secs_f64(due - now));
     }
 }
 

@@ -1,3 +1,5 @@
 /target
 /.run-local/
 /crates/eninotes-server/test-vault.json
+
+/Eninotes/

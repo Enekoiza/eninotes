@@ -1,0 +1,147 @@
+import { Tokens } from "tokens.slint";
+import { Labels } from "models.slint";
+
+component Segment inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback chosen();
+    height: 40px;
+    min-width: 96px;
+    border-radius: 12px;
+    background: root.on ? Tokens.accent : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checked: root.on;
+    accessible-action-default => { root.chosen(); }
+    Text {
+        text: root.text;
+        color: root.on ? Tokens.on-accent : Tokens.muted;
+        font-weight: 600;
+    }
+    TouchArea { clicked => { root.chosen(); } }
+}
+
+export component NotePanel {
+    in property <Labels> labels;
+    in property <bool> open;
+    in property <bool> preview;
+    in property <styled-text> preview-text;
+    in-out property <string> title;
+    in-out property <string> body;
+    callback title-edited(string);
+    callback body-edited(string);
+    callback show-preview(bool);
+
+    Rectangle {
+        border-radius: Tokens.radius-panel;
+        background: Tokens.surface;
+        clip: true;
+
+        if !root.open: Text {
+            text: root.labels.select-a-note;
+            color: Tokens.muted;
+            font-size: 16px;
+        }
+        if root.open: VerticalLayout {
+            padding: 20px;
+            padding-left: 36px;
+            padding-right: 36px;
+            spacing: 20px;
+            Rectangle {
+                height: 48px;
+                HorizontalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: 200px;
+                        border-radius: 16px;
+                        background: Tokens.segment;
+                        HorizontalLayout {
+                            padding: 4px;
+                            spacing: 2px;
+                            Segment {
+                                text: root.labels.preview;
+                                on: root.preview;
+                                chosen => { root.show-preview(true); }
+                            }
+                            Segment {
+                                text: root.labels.edit;
+                                on: !root.preview;
+                                chosen => { root.show-preview(false); }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.preview: Flickable {
+                vertical-stretch: 1;
+                mouse-drag-pan-enabled: false;
+                content-height: max(self.height, preview-content.preferred-height);
+                preview-content := VerticalLayout {
+                    y: 0;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    spacing: 12px;
+                    Text {
+                        text: root.title;
+                        color: Tokens.text;
+                        font-size: 28px;
+                        font-weight: 800;
+                        wrap: word-wrap;
+                    }
+                    StyledText {
+                        text: root.preview-text;
+                        default-color: Tokens.text;
+                        default-font-size: 16px;
+                        link-color: Tokens.accent;
+                        selectable: true;
+                    }
+                }
+            }
+            if !root.preview: VerticalLayout {
+                spacing: 12px;
+                Rectangle {
+                    height: 44px;
+                    TextInput {
+                        text <=> root.title;
+                        width: parent.width;
+                        color: Tokens.text;
+                        font-size: 28px;
+                        font-weight: 800;
+                        accessible-role: text-input;
+                        accessible-label: root.labels.title-field;
+                        edited => { root.title-edited(self.text); }
+                    }
+                    Text {
+                        x: 0;
+                        width: parent.width;
+                        horizontal-alignment: left;
+                        visible: root.title == "";
+                        text: root.labels.title-field;
+                        color: Tokens.field-border;
+                        font-size: 28px;
+                        font-weight: 800;
+                    }
+                }
+                body-scroll := Flickable {
+                    vertical-stretch: 1;
+                    mouse-drag-pan-enabled: false;
+                    content-height: max(self.height, body-input.preferred-height);
+                    body-input := TextInput {
+                        y: 0;
+                        width: parent.width;
+                        height: max(body-scroll.height, self.preferred-height);
+                        page-height: body-scroll.height;
+                        text <=> root.body;
+                        color: Tokens.text;
+                        font-size: 16px;
+                        wrap: word-wrap;
+                        single-line: false;
+                        accessible-role: text-input;
+                        accessible-label: root.labels.body-field;
+                        edited => { root.body-edited(self.text); }
+                    }
+                }
+            }
+        }
+    }
+}
