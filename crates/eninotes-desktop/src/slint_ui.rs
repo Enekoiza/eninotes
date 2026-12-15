@@ -358,18 +358,45 @@ fn colour(hex: &str) -> Option<slint::Color> {
 
 /// The Markdown of a note. Slint has no headings, so they are made bold.
 fn markdown(body: &str) -> slint::StyledText {
-    let source: String = body
-        .lines()
-        .map(|line| match line.trim_start_matches('#') {
-            rest if rest.len() < line.len() && rest.starts_with(' ') => {
-                format!("**{}**", rest.trim())
+    slint::StyledText::from_markdown(&bold_headings(body))
+        .unwrap_or_else(|_| slint::StyledText::from_plain_text(body))
+}
+
+/// `body` with each heading line made bold; fenced code is left as written.
+fn bold_headings(body: &str) -> String {
+    let mut fence: Option<&str> = None;
+    body.lines()
+        .map(|line| {
+            let opening = line.trim_start();
+            let marker = ["```", "~~~"]
+                .into_iter()
+                .find(|marker| opening.starts_with(marker));
+            match (fence, marker) {
+                (None, Some(marker)) => {
+                    fence = Some(marker);
+                    return line.to_owned();
+                }
+                (Some(open), Some(marker)) if open == marker => {
+                    fence = None;
+                    return line.to_owned();
+                }
+                (Some(_), _) => return line.to_owned(),
+                (None, None) => {}
             }
-            _ => line.to_owned(),
+            match line.trim_start_matches('#') {
+                rest if rest.len() < line.len() && (rest.is_empty() || rest.starts_with(' ')) => {
+                    let text = rest.trim();
+                    if text.is_empty() {
+                        String::new()
+                    } else {
+                        format!("**{text}**")
+                    }
+                }
+                _ => line.to_owned(),
+            }
         })
         .collect::<Vec<_>>()
-        .join("\n");
-    slint::StyledText::from_markdown(&source)
-        .unwrap_or_else(|_| slint::StyledText::from_plain_text(body))
+        .join("\n")
 }
 
 fn labels() -> Labels {
@@ -387,5 +414,39 @@ fn labels() -> Labels {
         claude: strings::FROM_CLAUDE_BADGE.into(),
         empty_board: SharedString::new(),
         close_unsaved: strings::CLOSE_UNSAVED.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_heading_is_made_bold() {
+        assert_eq!(bold_headings("## Apartado \nTexto"), "**Apartado**\nTexto");
+    }
+
+    #[test]
+    fn an_empty_heading_does_not_turn_the_note_plain() {
+        assert_eq!(
+            markdown("# \nTexto **fuerte**"),
+            slint::StyledText::from_markdown("\nTexto **fuerte**").unwrap()
+        );
+    }
+
+    #[test]
+    fn fenced_code_is_left_as_written() {
+        assert_eq!(
+            bold_headings("```sh\n# comentario\n```\n# Fuera"),
+            "```sh\n# comentario\n```\n**Fuera**"
+        );
+    }
+
+    #[test]
+    fn what_slint_cannot_show_falls_back_to_plain_text() {
+        assert_eq!(
+            markdown("> cita"),
+            slint::StyledText::from_plain_text("> cita")
+        );
     }
 }

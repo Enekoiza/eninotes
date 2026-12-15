@@ -4,11 +4,13 @@ mod common;
 use std::time::Duration;
 
 use common::{TestStore, body_of, sql};
+use eninotes_core::note::{MAX_BODY_BYTES, MAX_TITLE_CHARS};
 use eninotes_desktop::{app::App, slint_ui::SlintApp, strings};
+use i_slint_backend_testing::ElementHandle;
 use jiff::tz::TimeZone;
 use slint::{
     ComponentHandle, Model,
-    platform::{WindowEvent, WindowEventDispatchResult},
+    platform::{PointerEventButton, WindowEvent, WindowEventDispatchResult},
 };
 
 /// The app on a store with three notes in the Inbox and one more notebook.
@@ -277,4 +279,84 @@ fn the_preview_is_not_rebuilt_when_the_note_is_unchanged() {
     assert_eq!(shell.window().get_preview_text(), sentinel);
     shell.window().invoke_body_edited("Otro".into());
     assert_ne!(shell.window().get_preview_text(), sentinel);
+}
+
+/// A shell with the second note open, edited to be far taller than the window.
+fn long_note() -> (SlintApp, tempfile::TempDir) {
+    let (shell, dir) = shell();
+    shell
+        .window()
+        .window()
+        .set_size(slint::LogicalSize::new(1100., 700.));
+    shell.window().invoke_open_card(1);
+    shell
+        .window()
+        .invoke_body_edited("Una línea más.\n".repeat(300).into());
+    (shell, dir)
+}
+
+fn body_field(shell: &SlintApp) -> ElementHandle {
+    ElementHandle::find_by_accessible_label(shell.window(), strings::BODY_FIELD)
+        .next()
+        .expect("the body field")
+}
+
+#[test]
+fn a_long_note_scrolls_in_the_panel() {
+    let (shell, _dir) = long_note();
+    let field = body_field(&shell);
+    assert!(field.size().height > 700.);
+    let top = field.absolute_position();
+    shell
+        .window()
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(top.x + 20., top.y + 20.),
+            delta_x: 0.,
+            delta_y: -400.,
+        });
+    assert!(field.absolute_position().y < top.y);
+}
+
+#[test]
+fn the_caret_stays_in_sight_at_the_end_of_a_long_note() {
+    let (shell, _dir) = long_note();
+    let field = body_field(&shell);
+    let top = field.absolute_position();
+    let at = slint::LogicalPosition::new(top.x + 20., top.y + 20.);
+    let window = shell.window().window();
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: at,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: at,
+        button: PointerEventButton::Left,
+    });
+    let end = i32::try_from(shell.window().get_note_body().len()).unwrap();
+    field.set_accessible_selection_offsets(end, end);
+    assert!(field.absolute_position().y < top.y);
+}
+
+#[test]
+fn a_body_over_the_limit_is_not_taken() {
+    let (shell, dir) = shell();
+    shell.window().invoke_open_card(1);
+    // Over the limit in bytes, under it in characters.
+    let large = "é".repeat(MAX_BODY_BYTES / 2 + 1);
+    shell.window().set_note_body(large.clone().into());
+    shell.window().invoke_body_edited(large.into());
+    assert_eq!(shell.window().get_note_body(), "Texto de la segunda.");
+    assert_eq!(close(&shell), WindowEventDispatchResult::Accepted);
+    assert_eq!(body_of(dir.path(), "Segunda"), "Texto de la segunda.");
+}
+
+#[test]
+fn a_long_title_is_cut_to_the_limit() {
+    let (shell, _dir) = shell();
+    shell.window().invoke_open_card(1);
+    shell
+        .window()
+        .invoke_title_edited("é".repeat(MAX_TITLE_CHARS + 5).into());
+    assert_eq!(shell.window().get_note_title(), "é".repeat(MAX_TITLE_CHARS));
 }

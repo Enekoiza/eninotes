@@ -72,21 +72,28 @@ export component NotePanel {
                     }
                 }
             }
-            if root.preview: VerticalLayout {
-                spacing: 12px;
-                Text {
-                    text: root.title;
-                    color: Tokens.text;
-                    font-size: 28px;
-                    font-weight: 800;
-                    wrap: word-wrap;
-                }
-                StyledText {
-                    text: root.preview-text;
-                    default-color: Tokens.text;
-                    default-font-size: 16px;
-                    link-color: Tokens.accent;
-                    selectable: true;
+            if root.preview: Flickable {
+                vertical-stretch: 1;
+                content-height: max(self.height, preview-content.preferred-height);
+                preview-content := VerticalLayout {
+                    y: 0;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    spacing: 12px;
+                    Text {
+                        text: root.title;
+                        color: Tokens.text;
+                        font-size: 28px;
+                        font-weight: 800;
+                        wrap: word-wrap;
+                    }
+                    StyledText {
+                        text: root.preview-text;
+                        default-color: Tokens.text;
+                        default-font-size: 16px;
+                        link-color: Tokens.accent;
+                        selectable: true;
+                    }
                 }
             }
             if !root.preview: VerticalLayout {
@@ -114,15 +121,23 @@ export component NotePanel {
                         font-weight: 800;
                     }
                 }
-                TextInput {
-                    text <=> root.body;
-                    color: Tokens.text;
-                    font-size: 16px;
-                    wrap: word-wrap;
-                    single-line: false;
-                    accessible-role: text-input;
-                    accessible-label: root.labels.body-field;
-                    edited => { root.body-edited(self.text); }
+                body-scroll := Flickable {
+                    vertical-stretch: 1;
+                    content-height: max(self.height, body-input.preferred-height);
+                    body-input := TextInput {
+                        y: 0;
+                        width: parent.width;
+                        height: max(body-scroll.height, self.preferred-height);
+                        page-height: body-scroll.height;
+                        text <=> root.body;
+                        color: Tokens.text;
+                        font-size: 16px;
+                        wrap: word-wrap;
+                        single-line: false;
+                        accessible-role: text-input;
+                        accessible-label: root.labels.body-field;
+                        edited => { root.body-edited(self.text); }
+                    }
                 }
             }
         }
