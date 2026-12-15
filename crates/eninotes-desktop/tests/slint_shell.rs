@@ -3,8 +3,8 @@ mod common;
 
 use std::time::Duration;
 
-use common::{TestStore, body_of};
-use eninotes_desktop::{app::App, slint_ui::SlintApp};
+use common::{TestStore, body_of, sql};
+use eninotes_desktop::{app::App, slint_ui::SlintApp, strings};
 use jiff::tz::TimeZone;
 use slint::{
     ComponentHandle, Model,
@@ -144,6 +144,51 @@ fn closing_saves_what_was_typed() {
     let (shell, dir) = shell();
     shell.window().invoke_open_card(1);
     shell.window().invoke_body_edited("Cambiado".into());
+    assert_eq!(close(&shell), WindowEventDispatchResult::Accepted);
+    assert_eq!(body_of(dir.path(), "Segunda"), "Cambiado");
+}
+
+/// Makes every write of a body fail.
+const FULL_DISK: &str = "CREATE TRIGGER full_disk BEFORE UPDATE OF body ON notes
+     BEGIN SELECT RAISE(ABORT, 'disk full'); END";
+
+/// A shell with the second note edited while its body cannot be written.
+fn unwritable() -> (SlintApp, tempfile::TempDir) {
+    let (shell, dir) = shell();
+    shell.window().invoke_open_card(1);
+    sql(dir.path(), FULL_DISK);
+    shell.window().invoke_body_edited("Cambiado".into());
+    (shell, dir)
+}
+
+#[test]
+fn closing_when_the_note_cannot_be_written_asks_once() {
+    let (shell, _dir) = unwritable();
+    assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
+    assert!(shell.window().get_close_refused());
+    assert_eq!(
+        shell.window().get_labels().close_unsaved,
+        strings::CLOSE_UNSAVED
+    );
+    assert_eq!(close(&shell), WindowEventDispatchResult::Accepted);
+}
+
+#[test]
+fn typing_after_a_refused_close_asks_again() {
+    let (shell, _dir) = unwritable();
+    assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
+    shell
+        .window()
+        .invoke_body_edited("Cambiado otra vez".into());
+    assert!(!shell.window().get_close_refused());
+    assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
+}
+
+#[test]
+fn closing_again_once_it_can_be_written_saves_and_closes() {
+    let (shell, dir) = unwritable();
+    assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
+    sql(dir.path(), "DROP TRIGGER full_disk");
     assert_eq!(close(&shell), WindowEventDispatchResult::Accepted);
     assert_eq!(body_of(dir.path(), "Segunda"), "Cambiado");
 }

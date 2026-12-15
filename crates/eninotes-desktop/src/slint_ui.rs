@@ -2,7 +2,7 @@
 //! each change, and the callbacks that change it.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -71,7 +71,7 @@ impl Window for SlintWindow {
         self.with_window(|window| window.window().set_minimized(minimised));
     }
 
-    /// The close callback never refuses; see `connect`.
+    /// The close callback refuses on its own; see `connect`.
     fn cancel_close(&self) {}
 
     fn focus(&self) {
@@ -98,6 +98,9 @@ struct View {
     clock: SlintWindow,
     /// The body the shown preview text was built from.
     preview_of: RefCell<Option<String>>,
+    /// Whether a close was refused because the open note could not be saved; the
+    /// next close goes through.
+    close_refused: Cell<bool>,
 }
 
 impl SlintApp {
@@ -111,6 +114,7 @@ impl SlintApp {
                 window: window.as_weak(),
             },
             preview_of: RefCell::new(None),
+            close_refused: Cell::new(false),
         });
         window.set_labels(labels());
         connect(&window, &view);
@@ -171,6 +175,7 @@ impl View {
     /// Records that the open note was typed in.
     fn typed(&self, action: impl FnOnce(&mut Editor)) {
         let now = self.clock.time();
+        self.close_refused.set(false);
         self.change(|app| {
             if let Some(editor) = app.editor.as_mut() {
                 action(editor);
@@ -233,6 +238,7 @@ impl View {
             window.set_query(app.query.as_str().into());
         }
         window.set_preview(app.tab == Tab::Preview);
+        window.set_close_refused(self.close_refused.get());
         match app.editor.as_ref() {
             Some(editor) => {
                 window.set_note_open(true);
@@ -300,11 +306,15 @@ fn connect(window: &MainWindow, view: &Rc<View>) {
     });
     let this = view.clone();
     window.window().on_close_requested(move || {
-        // The capture and the dialogs that would answer the close guard are not
-        // drawn here yet: what can be saved is saved and the window closes. A
-        // capture draft stays in the store for the next start.
-        this.app.borrow_mut().flush();
-        slint::CloseRequestResponse::HideWindow
+        // The dialogs that would answer the close guard are not drawn here yet:
+        // what can be saved is saved. A note that cannot be written keeps the
+        // window open once, with a warning; closing again gives it up. A capture
+        // draft stays in the store for the next start.
+        if this.app.borrow_mut().flush() || this.close_refused.replace(true) {
+            return slint::CloseRequestResponse::HideWindow;
+        }
+        this.render();
+        slint::CloseRequestResponse::KeepWindowShown
     });
 }
 
@@ -362,5 +372,6 @@ fn labels() -> Labels {
         body_field: strings::BODY_FIELD.into(),
         claude: strings::FROM_CLAUDE_BADGE.into(),
         empty_board: SharedString::new(),
+        close_unsaved: strings::CLOSE_UNSAVED.into(),
     }
 }
