@@ -366,36 +366,44 @@ fn markdown(body: &str) -> slint::StyledText {
 ///
 /// Follows CommonMark: up to three spaces of indent, one to six `#` and an
 /// optional closing run of `#`, also as the first block of a list item. A
-/// setext underline (`===`, `---` under a text line) is escaped so that it is
-/// shown as written, except a lone `-` left of the content of the list item
-/// above it, which starts a new item. A list item interrupts a paragraph of
-/// its own list item (or of the note) only if it is not empty and, when
-/// ordered, starts at 1. An empty heading in a list item leaves the item
-/// empty, or a `-` written as text right under a paragraph; an empty heading
-/// elsewhere leaves a blank line. A fence closes only on a bare run of the
-/// same character at least as long as the one that opened it, and a backtick
-/// fence opens only when the line has no further backticks (otherwise it is
-/// inline code).
+/// setext underline (`===`, `---` under a line that is not blank: text, an
+/// empty list item or an empty heading) is escaped so that it is shown as
+/// written, except a lone `-` that starts a new item: one left of the open
+/// item's content column, or one not under text. A list marker interrupts the
+/// paragraph above it (when outside a list, or at or past the open item's
+/// content column) only if the item is not empty and, when ordered, starts at
+/// 1; otherwise the line is paragraph text and a heading after the marker is
+/// escaped, not made bold. An empty heading in a list item leaves the item
+/// empty, or, right under a paragraph, the marker as text (`-` escaped, so it
+/// is not read as an underline); an empty heading elsewhere leaves a blank
+/// line. Only spaces and tabs make a line blank, as in CommonMark. A fence
+/// closes only on a bare run of the same character at least as long as the one
+/// that opened it, and a backtick fence opens only when the line has no further
+/// backticks (otherwise it is inline code).
 ///
 /// Limit: one list level is followed at a time. Nested lists indented more
 /// than three spaces, block quotes and a `---` under a blank line are left
 /// alone and fall back to plain text, as Slint rejects block quotes, rules and
 /// code blocks anyway.
 fn bold_headings(body: &str) -> String {
+    // CommonMark counts only spaces and tabs as blank, not U+00A0 or U+3000.
+    const BLANK: [char; 2] = [' ', '\t'];
     let mut fence: Option<(char, usize)> = None;
     let mut after_text = false;
     let mut after_line = false;
     let mut after_empty_item = false;
+    // The content column of the open list item, 0 if there is none.
     let mut item = 0;
     body.lines()
         .map(|line| {
             let text = line.trim_start_matches(' ');
             let indent = line.len() - text.len();
             // An empty heading is written as a blank line.
-            let blank = line.trim().is_empty()
+            let blank = line.trim_matches(BLANK).is_empty()
                 || indent <= 3 && fence.is_none() && atx_heading(text) == Some("");
             let follows_text = std::mem::replace(&mut after_text, !blank);
-            let follows_line = std::mem::replace(&mut after_line, !line.trim().is_empty());
+            let follows_line =
+                std::mem::replace(&mut after_line, !line.trim_matches(BLANK).is_empty());
             // A list item that starts empty ends at a blank line.
             if std::mem::take(&mut after_empty_item) && blank {
                 item = 0;
@@ -423,9 +431,10 @@ fn bold_headings(body: &str) -> String {
             }
             // Under any line but a blank one, as a run under an empty list
             // item would otherwise be a rule.
+            let is_underline = follows_text || (follows_line && text.trim_end() != "-");
             if let Some(c) = text.chars().next().filter(|c| matches!(c, '=' | '-'))
-                && (follows_text || follows_line && text.trim_end() != "-")
-                && text[run(c)..].trim().is_empty()
+                && is_underline
+                && text[run(c)..].trim_matches(BLANK).is_empty()
                 && !(text.trim_end() == "-" && indent < item)
             {
                 if !follows_text && indent < item {
@@ -436,13 +445,13 @@ fn bold_headings(body: &str) -> String {
             let marker = list_marker(text);
             let content = &text[marker..];
             let heading = atx_heading(content);
-            let empty = heading.unwrap_or(content).trim().is_empty();
+            let empty = heading.unwrap_or(content).trim_matches(BLANK).is_empty();
             let ordered = text.starts_with(|c: char| c.is_ascii_digit());
             let interrupts = follows_text && (item == 0 || indent >= item);
-            if marker > 0
+            let opens_item = marker > 0
                 && !(interrupts
-                    && (empty || ordered && !matches!(text.get(..2), Some("1." | "1)"))))
-            {
+                    && (empty || (ordered && !matches!(text.get(..2), Some("1." | "1)")))));
+            if opens_item {
                 // Content that starts on the next line goes one column past the marker.
                 item = indent
                     + if empty {
@@ -467,7 +476,9 @@ fn bold_headings(body: &str) -> String {
                     format!("{}\\-", &line[..indent])
                 }
                 Some("") => prefix.trim_end().to_owned(),
-                Some(heading) => format!("{prefix}**{heading}**"),
+                Some(heading) if marker == 0 || opens_item => format!("{prefix}**{heading}**"),
+                // Escaped, as it is text whether or not the line is a list item.
+                Some(_) => format!("{prefix}\\{content}"),
             }
         })
         .collect::<Vec<_>>()
@@ -685,5 +696,27 @@ mod tests {
     fn an_item_that_starts_empty_ends_at_a_blank_line() {
         assert_eq!(bold_headings("-\n\n  b\n-"), "-\n\n  b\n\\-");
         assert_eq!(bold_headings("1.\n  b\n2.\n  -"), "1.\n  b\n2.\n  \\-");
+    }
+
+    #[test]
+    fn unicode_whitespace_does_not_make_a_line_blank() {
+        assert_eq!(bold_headings("\u{a0}\n==="), "\u{a0}\n\\===");
+        assert_eq!(bold_headings("a\n\u{a0}\n---"), "a\n\u{a0}\n\\---");
+        assert_eq!(bold_headings("\u{3000}\n---"), "\u{3000}\n\\---");
+        assert_eq!(
+            bold_headings("Texto\n- \u{a0}\n  ---"),
+            "Texto\n- \u{a0}\n  \\---"
+        );
+        assert_eq!(
+            markdown("\u{a0}\n==="),
+            slint::StyledText::from_markdown("\u{a0}\n\\===").unwrap()
+        );
+    }
+
+    #[test]
+    fn a_heading_is_bold_only_after_a_marker_that_opens_an_item() {
+        assert_eq!(bold_headings("Texto\n#\n-"), "Texto\n\n-");
+        assert_eq!(bold_headings("Texto\n2. # x"), "Texto\n2. \\# x");
+        assert_eq!(bold_headings("- a\n  b\n  2. # x"), "- a\n  b\n  2. \\# x");
     }
 }
