@@ -15,6 +15,15 @@ export component TrashView {
 
     // Whether the button that empties the trash had the keyboard when it went to a dialog.
     property <bool> keyboard-home;
+    // The position of the item whose restore button has the keyboard, or -1.
+    // New rows rebuild the list, so the button at that position takes it back.
+    property <int> keyboard-row: -1;
+    changed rows => {
+        if root.rows.length == 0 && root.keyboard-row >= 0 {
+            root.keyboard-row = -1;
+            root.keyboard-left();
+        }
+    }
     changed blocked => {
         if !root.blocked && root.keyboard-home && root.rows.length == 0 {
             root.keyboard-home = false;
@@ -65,18 +74,29 @@ export component TrashView {
             list := VerticalLayout {
                 alignment: start;
                 spacing: 8px;
-                for item in root.rows: row := Rectangle {
+                for item[index] in root.rows: row := Rectangle {
+                    init => {
+                        if root.keyboard-row >= 0 && index == min(root.keyboard-row, root.rows.length - 1) {
+                            restore-button.focus();
+                        }
+                    }
                     border-radius: Tokens.radius-button;
                     background: Tokens.surface;
                     HorizontalLayout {
                         padding: 10px;
                         spacing: 12px;
-                        Button {
+                        restore-button := Button {
                             text: root.labels.restore;
                             label: item.restore-label;
                             clicked => { root.restore(item.id, item.notebook); }
                             got-focus => {
+                                root.keyboard-row = index;
                                 flick.content-y = Scroll.reveal(flick.content-y, row.y, row.height, flick.height);
+                            }
+                            lost-focus(reason) => {
+                                if reason != FocusReason.popup-activation && reason != FocusReason.window-activation {
+                                    root.keyboard-row = -1;
+                                }
                             }
                         }
                         Text {

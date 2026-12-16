@@ -2,7 +2,7 @@
 mod common;
 
 use i_slint_backend_testing::ElementHandle;
-use slint::platform::Key;
+use slint::{Model, platform::Key};
 
 use common::shell::{card, card_titles, element, notebook, notebook_names, press, select, shell};
 use eninotes_desktop::{slint_ui::SlintApp, strings};
@@ -147,4 +147,35 @@ fn cards_left_for_the_trash_do_not_take_the_keyboard_back() {
     press(&shell, &[], Key::Tab);
     press(&shell, &[], Key::Return);
     assert!(shell.window().get_dialog_open());
+}
+
+#[test]
+fn restoring_with_the_keyboard_moves_it_to_the_next_item() {
+    let (shell, _dir) = shell();
+    delete_note(&shell, "Segunda");
+    delete_note(&shell, "Tercera");
+    select(&shell, strings::TRASH);
+    select(&shell, strings::SEARCH);
+    // Past the button that empties the trash, to the first item.
+    press(&shell, &[], Key::Tab);
+    press(&shell, &[], Key::Tab);
+    press(&shell, &[], Key::Return);
+    assert_eq!(shell.window().get_trash_rows().row_count(), 1);
+    // The keyboard stayed on the list: Return restores the other item.
+    press(&shell, &[], Key::Return);
+    element(&shell, strings::TRASH_EMPTY);
+}
+
+#[test]
+fn restoring_the_last_item_with_the_keyboard_gives_it_to_the_search_field() {
+    let (shell, _dir) = shell();
+    delete_note(&shell, "Segunda");
+    select(&shell, strings::TRASH);
+    select(&shell, strings::SEARCH);
+    press(&shell, &[], Key::Tab);
+    press(&shell, &[], Key::Tab);
+    press(&shell, &[], Key::Return);
+    element(&shell, strings::TRASH_EMPTY);
+    press(&shell, &[], "q");
+    assert_eq!(shell.window().get_query(), "q");
 }

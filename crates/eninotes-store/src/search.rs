@@ -17,7 +17,7 @@ pub struct Fragment {
     pub matched: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SearchHit {
     pub note_id: Uuid,
     pub notebook_id: Uuid,

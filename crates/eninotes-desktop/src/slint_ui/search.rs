@@ -12,19 +12,12 @@ use crate::{app::App, store, strings};
 pub(super) fn render(window: &MainWindow, app: &App, shown: &mut Vec<store::SearchHit>) {
     window.set_searching(!app.query.is_empty() && app.trash.is_none());
     window.set_only_current(app.only_current);
-    if shown.len() == app.hits.len() && shown.iter().zip(&app.hits).all(|(a, b)| same(a, b)) {
+    if *shown == app.hits {
         return;
     }
     let rows: Vec<HitRow> = app.hits.iter().map(row).collect();
     window.set_hits(ModelRc::new(VecModel::from(rows)));
     shown.clone_from(&app.hits);
-}
-
-fn same(a: &store::SearchHit, b: &store::SearchHit) -> bool {
-    a.note_id == b.note_id
-        && a.notebook_name == b.notebook_name
-        && a.title == b.title
-        && a.snippet == b.snippet
 }
 
 fn row(hit: &store::SearchHit) -> HitRow {
