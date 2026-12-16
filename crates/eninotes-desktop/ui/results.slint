@@ -1,0 +1,174 @@
+import { Tokens } from "tokens.slint";
+import { Fragment, HitRow, Labels } from "models.slint";
+import { Scroll } from "scroll.slint";
+
+// One line of a result, cut off where it does not fit.
+component Line inherits Rectangle {
+    in property <[Fragment]> fragments;
+    in property <string> after;
+    in property <length> size;
+    in property <int> weight: 400;
+    height: self.size * 1.5;
+    clip: true;
+    HorizontalLayout {
+        x: 0;
+        // Its own width, so that a long line does not widen the window.
+        width: self.preferred-width;
+        for fragment in root.fragments: Rectangle {
+            background: fragment.matched ? Tokens.accent : transparent;
+            Text {
+                text: fragment.text;
+                color: fragment.matched ? Tokens.on-accent : Tokens.text;
+                font-size: root.size;
+                font-weight: root.weight;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.after;
+            color: Tokens.muted;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component Toggle inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    callback toggled(bool);
+    height: 32px;
+    border-radius: Tokens.radius-button;
+    border-width: focus.has-focus ? 2px : 0;
+    border-color: Tokens.focus-ring;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(!root.checked); }
+    HorizontalLayout {
+        padding-left: 8px;
+        spacing: 10px;
+        alignment: start;
+        Rectangle {
+            width: 20px;
+            height: 20px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 6px;
+            border-width: 2px;
+            border-color: Tokens.accent;
+            background: root.checked ? Tokens.accent : transparent;
+            if root.checked: Text {
+                text: "✓";
+                color: Tokens.on-accent;
+                font-weight: 700;
+            }
+        }
+        Text {
+            text: root.text;
+            color: Tokens.text;
+            vertical-alignment: center;
+        }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.toggled(!root.checked);
+                return accept;
+            }
+            reject
+        }
+    }
+    TouchArea { clicked => { root.toggled(!root.checked); } }
+}
+
+export component Results {
+    in property <Labels> labels;
+    in property <[HitRow]> hits;
+    in property <bool> only-current;
+    callback search-only-current(bool);
+    callback open(int);
+    // The results went while one of them had the keyboard, which goes on elsewhere.
+    callback keyboard-left();
+
+    // The position of the result that has the keyboard, or -1.
+    // New results rebuild the list, so the result at that position takes it back.
+    property <int> keyboard-row: -1;
+    changed hits => {
+        if root.hits.length == 0 && root.keyboard-row >= 0 {
+            root.keyboard-row = -1;
+            root.keyboard-left();
+        }
+    }
+
+    VerticalLayout {
+        spacing: 12px;
+        Toggle {
+            text: root.labels.only-this-notebook;
+            checked: root.only-current;
+            toggled(on) => { root.search-only-current(on); }
+        }
+        if root.hits.length == 0: Text {
+            text: root.labels.no-results;
+            color: Tokens.muted;
+            vertical-alignment: top;
+        }
+        flick := Flickable {
+            vertical-stretch: 1;
+            content-height: max(self.height, rows.preferred-height);
+            rows := VerticalLayout {
+                alignment: start;
+                spacing: 8px;
+                for hit[index] in root.hits: row := Rectangle {
+                    init => {
+                        if root.keyboard-row >= 0 && index == min(root.keyboard-row, root.hits.length - 1) {
+                            focus.focus();
+                        }
+                    }
+                    border-width: focus.has-focus ? 3px : 0;
+                    border-color: Tokens.focus-ring;
+                    accessible-action-default => { root.open(index); }
+                    border-radius: Tokens.radius-button;
+                    background: Tokens.surface;
+                    accessible-role: button;
+                    accessible-label: hit.label;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 4px;
+                        Line {
+                            fragments: hit.title;
+                            after: hit.notebook;
+                            size: 16px;
+                            weight: 700;
+                        }
+                        Line {
+                            fragments: hit.snippet;
+                            size: 13px;
+                        }
+                    }
+                    focus := FocusScope {
+                        // Tabbing to a row out of sight brings it in.
+                        focus-gained => {
+                            root.keyboard-row = index;
+                            flick.content-y = Scroll.reveal(flick.content-y, row.y, row.height, flick.height);
+                        }
+                        focus-lost(reason) => {
+                            if reason != FocusReason.popup-activation && reason != FocusReason.window-activation {
+                                root.keyboard-row = -1;
+                            }
+                        }
+                        key-pressed(event) => {
+                            if event.text == Key.Return || event.text == " " {
+                                root.open(index);
+                                return accept;
+                            }
+                            reject
+                        }
+                    }
+                    // Above the focus scope, which would otherwise take the click.
+                    TouchArea { clicked => { root.open(index); } }
+                }
+            }
+        }
+    }
+}

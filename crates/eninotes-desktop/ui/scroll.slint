@@ -1,0 +1,6 @@
+export global Scroll {
+    // The `content-y` that brings a row of a list into sight.
+    public pure function reveal(content-y: length, y: length, height: length, view: length) -> length {
+        return min(0px, min(view - y - height, max(content-y, -y)));
+    }
+}

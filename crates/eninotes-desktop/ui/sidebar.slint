@@ -22,6 +22,7 @@ export component Sidebar {
     callback step(string, bool) -> int;
     callback undo();
     callback new-notebook();
+    callback show-trash();
     callback rename(string);
     callback delete(string);
     // The index of the colour, or -1 for none.
@@ -283,6 +284,10 @@ export component Sidebar {
         }
         VerticalLayout {
             spacing: 8px;
+            Button {
+                text: root.labels.trash;
+                clicked => { root.show-trash(); }
+            }
             theme-button := Button {
                 text: root.labels.theme;
                 clicked => {

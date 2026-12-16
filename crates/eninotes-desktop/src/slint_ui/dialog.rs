@@ -1,4 +1,5 @@
-//! The dialogs of the app that Slint draws so far: notebook names and deletion.
+//! The dialogs of the app that Slint draws so far: notebook names, deletion and
+//! emptying the trash.
 
 use std::rc::Rc;
 
@@ -24,6 +25,13 @@ pub(super) fn render(window: &MainWindow, dialog: Option<&Dialog>) {
             false,
             strings::confirm_delete_notebook(name),
             strings::CONFIRM_DELETE,
+            "",
+            true,
+        ),
+        Some(Dialog::EmptyTrash) => (
+            false,
+            strings::CONFIRM_EMPTY_TRASH.to_owned(),
+            strings::DELETE_FOR_GOOD,
             "",
             true,
         ),
@@ -60,6 +68,7 @@ pub(super) fn connect(window: &MainWindow, view: &Rc<View>) {
                 (Err(_), _) => app.dialog = Some(Dialog::Name { id, name, focus }),
             },
             Some(Dialog::DeleteNotebook { id, .. }) => app.delete_notebook(id),
+            Some(Dialog::EmptyTrash) => app.empty_trash(),
             other => app.dialog = other,
         });
     });

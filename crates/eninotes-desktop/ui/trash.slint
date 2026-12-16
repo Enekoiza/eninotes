@@ -1,0 +1,120 @@
+import { Tokens } from "tokens.slint";
+import { TrashRow, Labels } from "models.slint";
+import { Button } from "button.slint";
+import { Scroll } from "scroll.slint";
+
+export component TrashView {
+    in property <Labels> labels;
+    in property <[TrashRow]> rows;
+    // The item's id, and whether it is a notebook.
+    callback restore(string, bool);
+    callback empty();
+    in property <bool> blocked;
+    // The trash was emptied while its button had the keyboard, which goes on elsewhere.
+    callback keyboard-left();
+
+    // Whether the button that empties the trash had the keyboard when it went to a dialog.
+    property <bool> keyboard-home;
+    // The position of the item whose restore button has the keyboard, or -1.
+    // New rows rebuild the list, so the button at that position takes it back.
+    property <int> keyboard-row: -1;
+    changed rows => {
+        if root.rows.length == 0 && root.keyboard-row >= 0 {
+            root.keyboard-row = -1;
+            root.keyboard-left();
+        }
+    }
+    changed blocked => {
+        if !root.blocked && root.keyboard-home && root.rows.length == 0 {
+            root.keyboard-home = false;
+            root.keyboard-left();
+        }
+    }
+
+    VerticalLayout {
+        spacing: 12px;
+        Text {
+            text: root.labels.trash;
+            color: Tokens.text;
+            font-size: 30px;
+            font-weight: 800;
+        }
+        Text {
+            text: root.labels.trash-hint;
+            color: Tokens.muted;
+            wrap: word-wrap;
+        }
+        if root.rows.length > 0: HorizontalLayout {
+            property <bool> blocked: root.blocked;
+            changed blocked => {
+                if !self.blocked && root.keyboard-home {
+                    empty-button.focus();
+                }
+            }
+            alignment: start;
+            empty-button := Button {
+                text: root.labels.empty-trash;
+                clicked => { root.empty(); }
+                got-focus => { root.keyboard-home = true; }
+                lost-focus(reason) => {
+                    if !root.blocked && reason != FocusReason.popup-activation && reason != FocusReason.window-activation {
+                        root.keyboard-home = false;
+                    }
+                }
+            }
+        }
+        if root.rows.length == 0: Text {
+            text: root.labels.trash-empty;
+            color: Tokens.text;
+            vertical-alignment: top;
+        }
+        flick := Flickable {
+            vertical-stretch: 1;
+            content-height: max(self.height, list.preferred-height);
+            list := VerticalLayout {
+                alignment: start;
+                spacing: 8px;
+                for item[index] in root.rows: row := Rectangle {
+                    init => {
+                        if root.keyboard-row >= 0 && index == min(root.keyboard-row, root.rows.length - 1) {
+                            restore-button.focus();
+                        }
+                    }
+                    border-radius: Tokens.radius-button;
+                    background: Tokens.surface;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 12px;
+                        restore-button := Button {
+                            text: root.labels.restore;
+                            label: item.restore-label;
+                            clicked => { root.restore(item.id, item.notebook); }
+                            got-focus => {
+                                root.keyboard-row = index;
+                                flick.content-y = Scroll.reveal(flick.content-y, row.y, row.height, flick.height);
+                            }
+                            lost-focus(reason) => {
+                                if reason != FocusReason.popup-activation && reason != FocusReason.window-activation {
+                                    root.keyboard-row = -1;
+                                }
+                            }
+                        }
+                        Text {
+                            text: item.title;
+                            color: Tokens.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: item.date;
+                            color: Tokens.muted;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
