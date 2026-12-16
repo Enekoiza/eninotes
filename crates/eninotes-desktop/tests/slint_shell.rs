@@ -103,14 +103,14 @@ fn close(shell: &SlintApp) -> WindowEventDispatchResult {
 }
 
 #[test]
-fn a_kept_capture_draft_does_not_keep_the_window_open() {
+fn a_restored_capture_draft_keeps_the_window_open() {
     i_slint_backend_testing::init_no_event_loop();
     let test = TestStore::new();
     test.store.set_setting("capture_body", "Borrador").unwrap();
     let TestStore { store, dir, clock } = test;
     let app = App::new(store).expect("load the store");
     let shell = SlintApp::new(app).expect("the window");
-    assert_eq!(close(&shell), WindowEventDispatchResult::Accepted);
+    assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
     drop(shell);
     let store = TestStore::at(dir, clock).store;
     assert_eq!(
@@ -142,36 +142,32 @@ fn unwritable() -> (SlintApp, tempfile::TempDir) {
 }
 
 #[test]
-fn closing_when_the_note_cannot_be_written_asks_once() {
+fn closing_when_the_note_cannot_be_written_asks() {
     let (shell, _dir) = unwritable();
     assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
-    assert!(shell.window().get_close_refused());
-    assert_eq!(
-        shell.window().get_labels().close_unsaved,
-        strings::CLOSE_UNSAVED
-    );
-    assert_eq!(close(&shell), WindowEventDispatchResult::Accepted);
+    let window = shell.window();
+    assert!(window.get_dialog_open());
+    assert_eq!(window.get_dialog_message(), strings::CLOSE_UNSAVED);
+    assert_eq!(window.get_dialog_accept(), strings::CLOSE_ANYWAY);
 }
 
 #[test]
-fn typing_after_a_refused_close_asks_again() {
+fn cancelling_keeps_the_window_and_asks_again() {
     let (shell, _dir) = unwritable();
     assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
-    shell
-        .window()
-        .invoke_body_edited("Cambiado otra vez".into());
-    assert!(!shell.window().get_close_refused());
+    shell.window().invoke_dialog_cancelled();
+    assert!(!shell.window().get_dialog_open());
     assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
+    assert!(shell.window().get_dialog_open());
 }
 
 #[test]
-fn a_body_over_the_limit_after_a_refused_close_does_not_ask_again() {
+fn closing_anyway_closes() {
     let (shell, _dir) = unwritable();
+    shell.window().show().expect("the window");
     assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
-    let large = "a".repeat(MAX_BODY_BYTES + 1);
-    shell.window().invoke_body_edited(large.into());
-    assert!(shell.window().get_close_refused());
-    assert_eq!(close(&shell), WindowEventDispatchResult::Accepted);
+    shell.window().invoke_dialog_accept_pressed();
+    assert!(!shell.window().window().is_visible());
 }
 
 #[test]
@@ -181,29 +177,6 @@ fn closing_again_once_it_can_be_written_saves_and_closes() {
     sql(dir.path(), "DROP TRIGGER full_disk");
     assert_eq!(close(&shell), WindowEventDispatchResult::Accepted);
     assert_eq!(body_of(dir.path(), "Segunda"), "Cambiado");
-}
-
-#[test]
-fn the_warning_goes_once_a_retry_saves_the_note() {
-    let (shell, dir) = unwritable();
-    assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
-    sql(dir.path(), "DROP TRIGGER full_disk");
-    std::thread::sleep(Duration::from_millis(1100));
-    shell.tick();
-    assert_eq!(body_of(dir.path(), "Segunda"), "Cambiado");
-    assert!(!shell.window().get_close_refused());
-}
-
-#[test]
-fn a_failing_retry_keeps_the_warning() {
-    let (shell, dir) = unwritable();
-    assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
-    std::thread::sleep(Duration::from_millis(1100));
-    shell.tick();
-    shell.render();
-    assert_eq!(body_of(dir.path(), "Segunda"), "Texto de la segunda.");
-    assert!(shell.window().get_close_refused());
-    assert_eq!(close(&shell), WindowEventDispatchResult::Accepted);
 }
 
 #[test]

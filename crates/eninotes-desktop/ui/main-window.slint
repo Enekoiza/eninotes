@@ -34,7 +34,6 @@ export component MainWindow inherits Window {
     in property <bool> trash-open;
     in property <bool> note-open;
     in property <bool> preview;
-    in property <bool> close-refused;
     in property <string> body-warning;
     in property <bool> body-full;
     in-out property <bool> focus-title;
@@ -96,11 +95,6 @@ export component MainWindow inherits Window {
     VerticalLayout {
         padding: 20px;
         spacing: 12px;
-        if root.close-refused: Text {
-            text: root.labels.close-unsaved;
-            color: Tokens.danger;
-            wrap: word-wrap;
-        }
         if root.error != "": HorizontalLayout {
             spacing: 12px;
             Text {
