@@ -1,0 +1,76 @@
+import { Tokens } from "tokens.slint";
+import { TrashRow, Labels } from "models.slint";
+import { Button } from "button.slint";
+import { Scroll } from "scroll.slint";
+
+export component TrashView {
+    in property <Labels> labels;
+    in property <[TrashRow]> rows;
+    // The item's id, and whether it is a notebook.
+    callback restore(string, bool);
+    callback empty();
+
+    VerticalLayout {
+        spacing: 12px;
+        Text {
+            text: root.labels.trash;
+            color: Tokens.text;
+            font-size: 30px;
+            font-weight: 800;
+        }
+        Text {
+            text: root.labels.trash-hint;
+            color: Tokens.muted;
+            wrap: word-wrap;
+        }
+        if root.rows.length > 0: HorizontalLayout {
+            alignment: start;
+            Button {
+                text: root.labels.empty-trash;
+                clicked => { root.empty(); }
+            }
+        }
+        if root.rows.length == 0: Text {
+            text: root.labels.trash-empty;
+            color: Tokens.text;
+            vertical-alignment: top;
+        }
+        flick := Flickable {
+            vertical-stretch: 1;
+            content-height: max(self.height, list.preferred-height);
+            list := VerticalLayout {
+                alignment: start;
+                spacing: 8px;
+                for item in root.rows: row := Rectangle {
+                    border-radius: Tokens.radius-button;
+                    background: Tokens.surface;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 12px;
+                        Button {
+                            text: root.labels.restore;
+                            label: item.restore-label;
+                            clicked => { root.restore(item.id, item.notebook); }
+                            got-focus => {
+                                flick.content-y = Scroll.reveal(flick.content-y, row.y, row.height, flick.height);
+                            }
+                        }
+                        Text {
+                            text: item.title;
+                            color: Tokens.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: item.date;
+                            color: Tokens.muted;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

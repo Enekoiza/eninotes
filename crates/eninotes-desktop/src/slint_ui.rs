@@ -12,6 +12,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
     app::App,
+    store::SearchHit,
     strings,
     ui::editor::{Editor, Tab},
     window::{Repaint, Window},
@@ -22,7 +23,9 @@ mod dialog;
 mod drag;
 mod foot;
 mod markdown;
+mod search;
 mod sidebar;
+mod trash;
 
 use markdown::preview;
 
@@ -112,6 +115,8 @@ struct View {
     /// Whether a close was refused because the open note could not be saved; the
     /// next close goes through. Cleared by typing and once nothing is left unsaved.
     close_refused: Cell<bool>,
+    /// The results the window shows.
+    hits_shown: RefCell<Vec<SearchHit>>,
 }
 
 impl SlintApp {
@@ -126,6 +131,7 @@ impl SlintApp {
             },
             preview_of: RefCell::new(None),
             close_refused: Cell::new(false),
+            hits_shown: RefCell::default(),
         });
         window.set_labels(labels());
         window.set_colour_names(sidebar::colour_names());
@@ -285,7 +291,9 @@ impl View {
         }
         window.set_heading(heading.into());
         dialog::render(&window, app.dialog.as_ref());
+        search::render(&window, &app, &mut self.hits_shown.borrow_mut());
         foot::render(&window, &app);
+        trash::render(&window, &app);
         if window.get_query() != app.query.as_str() {
             window.set_query(app.query.as_str().into());
         }
@@ -341,6 +349,8 @@ fn connect(window: &MainWindow, view: &Rc<View>) {
     sidebar::connect(window, view);
     dialog::connect(window, view);
     foot::connect(window, view);
+    search::connect(window, view);
+    trash::connect(window, view);
     let this = view.clone();
     window.on_open_card(move |index| {
         this.change(|app| {
@@ -458,5 +468,12 @@ fn labels() -> Labels {
         export_all: strings::EXPORT_ALL.into(),
         theme: strings::THEME.into(),
         dismiss: strings::DISMISS.into(),
+        only_this_notebook: strings::ONLY_THIS_NOTEBOOK.into(),
+        no_results: strings::NO_RESULTS.into(),
+        trash: strings::TRASH.into(),
+        trash_hint: strings::TRASH_HINT.into(),
+        trash_empty: strings::TRASH_EMPTY.into(),
+        restore: strings::RESTORE.into(),
+        empty_trash: strings::EMPTY_TRASH.into(),
     }
 }

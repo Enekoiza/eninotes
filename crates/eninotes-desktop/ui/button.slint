@@ -2,10 +2,13 @@ import { Tokens } from "tokens.slint";
 
 export component Button inherits Rectangle {
     in property <string> text;
+    // What it is called, when the text alone does not say enough.
+    in property <string> label: root.text;
     in property <color> fill: Tokens.accent-soft;
     in property <color> ink: Tokens.text;
     in property <bool> active: true;
     callback clicked();
+    callback got-focus();
     height: Tokens.control-height;
     min-width: 96px;
     border-radius: Tokens.radius-button;
@@ -14,7 +17,7 @@ export component Button inherits Rectangle {
     border-width: focus.has-focus ? 2px : 0;
     border-color: Tokens.text;
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: root.label;
     accessible-enabled: root.active;
     accessible-action-default => { if root.active { root.clicked(); } }
     HorizontalLayout {
@@ -29,6 +32,7 @@ export component Button inherits Rectangle {
         }
     }
     focus := FocusScope {
+        focus-gained => { root.got-focus(); }
         key-pressed(event) => {
             if root.active && (event.text == Key.Return || event.text == " ") {
                 root.clicked();

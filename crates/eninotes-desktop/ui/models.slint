@@ -17,6 +17,27 @@ export struct CardRow {
     from-claude: bool,
 }
 
+// A piece of a result; the matched pieces are highlighted.
+export struct Fragment {
+    text: string,
+    matched: bool,
+}
+
+export struct HitRow {
+    label: string,
+    notebook: string,
+    title: [Fragment],
+    snippet: [Fragment],
+}
+
+export struct TrashRow {
+    id: string,
+    notebook: bool,
+    title: string,
+    date: string,
+    restore-label: string,
+}
+
 export enum BlockKind { title, text, heading, code, quote, rule, plain }
 
 // One row of the preview: `styled` for text, headings and quotes, `text` for the rest.
@@ -59,4 +80,11 @@ export struct Labels {
     export-all: string,
     theme: string,
     dismiss: string,
+    only-this-notebook: string,
+    no-results: string,
+    trash: string,
+    trash-hint: string,
+    trash-empty: string,
+    restore: string,
+    empty-trash: string,
 }
