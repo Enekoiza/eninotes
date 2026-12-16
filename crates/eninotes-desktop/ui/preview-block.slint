@@ -1,0 +1,71 @@
+import { Tokens } from "tokens.slint";
+import { BlockKind, PreviewBlock } from "models.slint";
+
+// Text shown as written, which can still be selected and copied.
+component Verbatim inherits TextInput {
+    read-only: true;
+    single-line: false;
+    wrap: word-wrap;
+    color: Tokens.text;
+}
+
+component Styled inherits StyledText {
+    default-color: Tokens.text;
+    default-font-size: 16px;
+    link-color: Tokens.accent;
+    selectable: true;
+}
+
+export component PreviewBlockView inherits VerticalLayout {
+    in property <PreviewBlock> block;
+    padding-bottom: 12px;
+
+    if root.block.kind == BlockKind.title: Text {
+        text: root.block.text;
+        color: Tokens.text;
+        font-size: 28px;
+        font-weight: 800;
+        wrap: word-wrap;
+    }
+    if root.block.kind == BlockKind.text: Styled {
+        text: root.block.styled;
+    }
+    if root.block.kind == BlockKind.heading: Styled {
+        text: root.block.styled;
+        default-font-size: root.block.level == 1 ? 24px
+            : root.block.level == 2 ? 20px
+            : root.block.level == 3 ? 18px : 16px;
+    }
+    if root.block.kind == BlockKind.code: Rectangle {
+        border-radius: 12px;
+        background: Tokens.segment;
+        VerticalLayout {
+            padding: 12px;
+            Verbatim {
+                text: root.block.text;
+                font-family: Tokens.mono;
+                font-size: 14px;
+            }
+        }
+    }
+    if root.block.kind == BlockKind.quote: HorizontalLayout {
+        spacing: 12px;
+        Rectangle {
+            width: 4px;
+            border-radius: 2px;
+            background: Tokens.field-border;
+        }
+        Styled {
+            text: root.block.styled;
+            default-color: Tokens.muted;
+        }
+    }
+    if root.block.kind == BlockKind.rule: Rectangle {
+        height: 1px;
+        background: Tokens.field-border;
+    }
+    if root.block.kind == BlockKind.plain: Verbatim {
+        text: root.block.text;
+        font-size: 16px;
+    }
+}

@@ -24,7 +24,7 @@ mod foot;
 mod markdown;
 mod sidebar;
 
-use markdown::markdown;
+use markdown::preview;
 
 slint::include_modules!();
 
@@ -107,8 +107,8 @@ struct View {
     app: RefCell<App>,
     window: slint::Weak<MainWindow>,
     clock: SlintWindow,
-    /// The body the shown preview text was built from.
-    preview_of: RefCell<Option<String>>,
+    /// The title and body the shown preview was built from.
+    preview_of: RefCell<Option<(String, String)>>,
     /// Whether a close was refused because the open note could not be saved; the
     /// next close goes through. Cleared by typing and once nothing is left unsaved.
     close_refused: Cell<bool>,
@@ -292,6 +292,15 @@ impl View {
         let unsaved = app.editor.as_ref().is_some_and(|e| e.unsaved.is_some());
         self.close_refused.set(self.close_refused.get() && unsaved);
         window.set_close_refused(self.close_refused.get());
+        let warning = app.editor.as_ref().and_then(Editor::body_warning);
+        let (warning, full) = warning.unwrap_or(("", false));
+        window.set_body_warning(warning.into());
+        window.set_body_full(full);
+        if let Some(editor) = app.editor.as_mut()
+            && std::mem::take(&mut editor.focus_title)
+        {
+            window.set_focus_title(true);
+        }
         match app.editor.as_ref() {
             Some(editor) => {
                 window.set_note_open(true);
@@ -303,9 +312,13 @@ impl View {
                 }
                 if app.tab == Tab::Preview {
                     let mut shown = self.preview_of.borrow_mut();
-                    if shown.as_deref() != Some(editor.body.as_str()) {
-                        window.set_preview_text(markdown(&editor.body));
-                        *shown = Some(editor.body.clone());
+                    if shown
+                        .as_ref()
+                        .is_none_or(|(title, body)| *title != editor.title || *body != editor.body)
+                    {
+                        let rows = preview(&editor.title, &editor.body);
+                        window.set_preview_blocks(ModelRc::new(VecModel::from(rows)));
+                        *shown = Some((editor.title.clone(), editor.body.clone()));
                     }
                 }
             }
@@ -351,10 +364,16 @@ fn connect(window: &MainWindow, view: &Rc<View>) {
     let this = view.clone();
     window.on_body_edited(move |text| {
         if text.len() <= MAX_BODY_BYTES {
-            this.typed(|editor| editor.body = text.to_string());
+            this.typed(|editor| {
+                editor.take_body(&text);
+            });
         } else {
             // What does not fit is not taken: the field shows the note again.
-            this.render();
+            this.change(|app| {
+                if let Some(editor) = app.editor.as_mut() {
+                    editor.take_body(&text);
+                }
+            });
         }
     });
     let this = view.clone();
