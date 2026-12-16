@@ -155,7 +155,7 @@ export component MainWindow inherits Window {
                 reorder(id, gap) => { root.reorder-notebook(id, gap); }
                 colour(id, colour) => { root.colour-notebook(id, colour); }
             }
-            Board {
+            board := Board {
                 labels: root.labels;
                 cards: root.cards;
                 heading: root.heading;
@@ -181,6 +181,8 @@ export component MainWindow inherits Window {
                     rows: root.trash-rows;
                     restore(id, notebook) => { root.restore-item(id, notebook); }
                     empty => { root.ask-empty-trash(); }
+                    blocked: root.dialog-open;
+                    keyboard-left => { board.focus-search(); }
                 }
                 if root.searching: Results {
                     width: 100%;

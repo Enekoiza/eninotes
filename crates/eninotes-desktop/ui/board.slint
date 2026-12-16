@@ -36,6 +36,8 @@ export component Board {
         }
     }
 
+    public function focus-search() { search.focus(); }
+
     // A shorter list keeps the ring on a row.
     changed cards => {
         root.focused = max(0, min(root.focused, root.cards.length - 1));

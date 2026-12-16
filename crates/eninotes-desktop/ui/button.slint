@@ -9,6 +9,8 @@ export component Button inherits Rectangle {
     in property <bool> active: true;
     callback clicked();
     callback got-focus();
+    callback lost-focus(FocusReason);
+    forward-focus: focus;
     height: Tokens.control-height;
     min-width: 96px;
     border-radius: Tokens.radius-button;
@@ -33,6 +35,7 @@ export component Button inherits Rectangle {
     }
     focus := FocusScope {
         focus-gained => { root.got-focus(); }
+        focus-lost(reason) => { root.lost-focus(reason); }
         key-pressed(event) => {
             if root.active && (event.text == Key.Return || event.text == " ") {
                 root.clicked();

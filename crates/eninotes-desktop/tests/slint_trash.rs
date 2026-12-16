@@ -103,3 +103,48 @@ fn cancelling_keeps_the_trash() {
     assert!(!shell.window().get_dialog_open());
     element(&shell, &strings::restore("Segunda"));
 }
+
+#[test]
+fn a_cancelled_dialog_gives_the_keyboard_back_to_the_button() {
+    let (shell, _dir) = shell();
+    delete_note(&shell, "Segunda");
+    select(&shell, strings::TRASH);
+    select(&shell, strings::SEARCH);
+    press(&shell, &[], Key::Tab);
+    press(&shell, &[], Key::Return);
+    assert!(shell.window().get_dialog_open());
+    press(&shell, &[], Key::Escape);
+    assert!(!shell.window().get_dialog_open());
+    // The button that empties the trash has the keyboard again.
+    press(&shell, &[], Key::Return);
+    assert!(shell.window().get_dialog_open());
+}
+
+#[test]
+fn an_emptied_trash_gives_the_keyboard_to_the_search_field() {
+    let (shell, _dir) = shell();
+    delete_note(&shell, "Segunda");
+    select(&shell, strings::TRASH);
+    select(&shell, strings::SEARCH);
+    press(&shell, &[], Key::Tab);
+    press(&shell, &[], Key::Return);
+    shell.window().invoke_dialog_accept_pressed();
+    element(&shell, strings::TRASH_EMPTY);
+    press(&shell, &[], "q");
+    assert_eq!(shell.window().get_query(), "q");
+}
+
+#[test]
+fn cards_left_for_the_trash_do_not_take_the_keyboard_back() {
+    let (shell, _dir) = shell();
+    delete_note(&shell, "Segunda");
+    select(&shell, "Primera");
+    select(&shell, strings::TRASH);
+    select(&shell, strings::EMPTY_TRASH);
+    press(&shell, &[], Key::Escape);
+    assert!(!shell.window().get_dialog_open());
+    // The hidden cards did not take it: Tab reaches the trash, from the start.
+    press(&shell, &[], Key::Tab);
+    press(&shell, &[], Key::Return);
+    assert!(shell.window().get_dialog_open());
+}
