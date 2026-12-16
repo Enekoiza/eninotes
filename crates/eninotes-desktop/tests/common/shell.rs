@@ -15,32 +15,32 @@ use super::TestStore;
 
 /// The app on a store with three notes in the Inbox and one more notebook.
 pub fn shell() -> (SlintApp, tempfile::TempDir) {
-    i_slint_backend_testing::init_no_event_loop();
     let test = TestStore::new();
     let inbox = test.inbox();
     test.note(inbox, "Tercera", "Texto de la **tercera**.");
     test.note(inbox, "Segunda", "Texto de la segunda.");
     test.note(inbox, "Primera", "# Apartado\n\nTexto con `código`.");
     test.store.create_notebook("Casa").unwrap();
-    let TestStore { store, dir, .. } = test;
-    let app = App::new(store)
-        .expect("load the store")
-        .with_time_zone(TimeZone::UTC);
-    let shell = SlintApp::new(app).expect("the window");
-    shell
-        .window()
-        .window()
-        .set_size(slint::LogicalSize::new(1400., 800.));
-    (shell, dir)
+    shell_on(test)
 }
 
 /// The app on a store the test has filled.
 pub fn shell_on(test: TestStore) -> (SlintApp, tempfile::TempDir) {
+    shell_with(test, |app| app)
+}
+
+/// As `shell_on`, after `configure` has set the app up.
+pub fn shell_with(
+    test: TestStore,
+    configure: impl FnOnce(App) -> App,
+) -> (SlintApp, tempfile::TempDir) {
     i_slint_backend_testing::init_no_event_loop();
     let TestStore { store, dir, .. } = test;
-    let app = App::new(store)
-        .expect("load the store")
-        .with_time_zone(TimeZone::UTC);
+    let app = configure(
+        App::new(store)
+            .expect("load the store")
+            .with_time_zone(TimeZone::UTC),
+    );
     let shell = SlintApp::new(app).expect("the window");
     shell
         .window()
@@ -51,7 +51,6 @@ pub fn shell_on(test: TestStore) -> (SlintApp, tempfile::TempDir) {
 
 /// The app on a store with more notebooks than the sidebar can show at once.
 pub fn long_sidebar() -> (SlintApp, tempfile::TempDir) {
-    i_slint_backend_testing::init_no_event_loop();
     let test = TestStore::new();
     let inbox = test.inbox();
     test.note(inbox, "Tercera", "Texto de la **tercera**.");
@@ -62,16 +61,7 @@ pub fn long_sidebar() -> (SlintApp, tempfile::TempDir) {
             .create_notebook(&format!("Libreta {n:02}"))
             .unwrap();
     }
-    let TestStore { store, dir, .. } = test;
-    let app = App::new(store)
-        .expect("load the store")
-        .with_time_zone(TimeZone::UTC);
-    let shell = SlintApp::new(app).expect("the window");
-    shell
-        .window()
-        .window()
-        .set_size(slint::LogicalSize::new(1400., 800.));
-    (shell, dir)
+    shell_on(test)
 }
 
 pub fn card_titles(shell: &SlintApp) -> Vec<String> {

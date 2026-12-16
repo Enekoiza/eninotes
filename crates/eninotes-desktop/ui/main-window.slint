@@ -192,6 +192,7 @@ export component MainWindow inherits Window {
                     only-current: root.only-current;
                     search-only-current(on) => { root.search-only-current(on); }
                     open(index) => { root.open-result(index); }
+                    keyboard-left => { board.focus-search(); }
                 }
             }
             NotePanel {
