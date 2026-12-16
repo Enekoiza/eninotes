@@ -5,12 +5,14 @@ import "../assets/fonts/Figtree-Medium.ttf";
 import "../assets/fonts/Figtree-SemiBold.ttf";
 import "../assets/fonts/Figtree-Bold.ttf";
 import "../assets/fonts/Figtree-ExtraBold.ttf";
+import "../assets/fonts/JetBrainsMono-Regular.ttf";
 
 export global Tokens {
     // As in `Theme::ALL`: the system's, light or dark.
     in property <int> theme;
     out property <bool> dark: root.theme == 2 || (root.theme == 0 && Palette.color-scheme == ColorScheme.dark);
     out property <string> font: "Figtree";
+    out property <string> mono: "JetBrains Mono";
     out property <color> backdrop: root.dark ? #0E1624 : #DFECFA;
     out property <color> text: root.dark ? #E8F0FC : #10233F;
     out property <color> muted: root.dark ? #A9BAD6 : #47597A;

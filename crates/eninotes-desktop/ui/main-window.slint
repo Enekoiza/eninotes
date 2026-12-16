@@ -4,7 +4,7 @@ import { Board } from "board.slint";
 import { NotePanel } from "note-panel.slint";
 import { ModalDialog } from "dialog.slint";
 import { Button } from "button.slint";
-import { NotebookRow, CardRow, Labels } from "models.slint";
+import { NotebookRow, CardRow, Labels, PreviewBlock } from "models.slint";
 
 import { Drag } from "drag.slint";
 
@@ -28,7 +28,10 @@ export component MainWindow inherits Window {
     in property <bool> note-open;
     in property <bool> preview;
     in property <bool> close-refused;
-    in property <styled-text> preview-text;
+    in property <string> body-warning;
+    in property <bool> body-full;
+    in-out property <bool> focus-title;
+    in property <[PreviewBlock]> preview-blocks;
     in property <[string]> colour-names;
     in property <[string]> theme-names;
     in property <int> theme;
@@ -162,7 +165,10 @@ export component MainWindow inherits Window {
                 labels: root.labels;
                 open: root.note-open;
                 preview: root.preview;
-                preview-text: root.preview-text;
+                preview-blocks: root.preview-blocks;
+                body-warning: root.body-warning;
+                body-full: root.body-full;
+                focus-title <=> root.focus-title;
                 title <=> root.note-title;
                 body <=> root.note-body;
                 title-edited(text) => { root.title-edited(text); }

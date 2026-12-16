@@ -1774,6 +1774,7 @@ dependencies = [
  "global-hotkey",
  "i-slint-backend-testing",
  "jiff",
+ "pulldown-cmark",
  "rfd",
  "slint",
  "slint-build",

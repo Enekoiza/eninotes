@@ -17,6 +17,16 @@ export struct CardRow {
     from-claude: bool,
 }
 
+export enum BlockKind { title, text, heading, code, quote, rule, plain }
+
+// One row of the preview: `styled` for text, headings and quotes, `text` for the rest.
+export struct PreviewBlock {
+    kind: BlockKind,
+    level: int,
+    text: string,
+    styled: styled-text,
+}
+
 // Every text of the window, which the app takes from `strings`.
 export struct Labels {
     window-title: string,

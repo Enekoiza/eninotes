@@ -1,5 +1,7 @@
+import { ListView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
-import { Labels } from "models.slint";
+import { Labels, PreviewBlock } from "models.slint";
+import { PreviewBlockView } from "preview-block.slint";
 
 component Segment inherits Rectangle {
     in property <string> text;
@@ -25,7 +27,11 @@ export component NotePanel {
     in property <Labels> labels;
     in property <bool> open;
     in property <bool> preview;
-    in property <styled-text> preview-text;
+    in property <[PreviewBlock]> preview-blocks;
+    in property <string> body-warning;
+    in property <bool> body-full;
+    // Set for a new note; the title field takes the focus and clears it.
+    in-out property <bool> focus-title;
     in-out property <string> title;
     in-out property <string> body;
     callback title-edited(string);
@@ -72,29 +78,12 @@ export component NotePanel {
                     }
                 }
             }
-            if root.preview: Flickable {
+            // Only the blocks in sight are built, so a long note stays usable.
+            if root.preview: ListView {
                 vertical-stretch: 1;
                 mouse-drag-pan-enabled: false;
-                content-height: max(self.height, preview-content.preferred-height);
-                preview-content := VerticalLayout {
-                    y: 0;
-                    width: parent.width;
-                    height: self.preferred-height;
-                    spacing: 12px;
-                    Text {
-                        text: root.title;
-                        color: Tokens.text;
-                        font-size: 28px;
-                        font-weight: 800;
-                        wrap: word-wrap;
-                    }
-                    StyledText {
-                        text: root.preview-text;
-                        default-color: Tokens.text;
-                        default-font-size: 16px;
-                        link-color: Tokens.accent;
-                        selectable: true;
-                    }
+                for block in root.preview-blocks: row := PreviewBlockView {
+                    block: block;
                 }
             }
             if !root.preview: VerticalLayout {
@@ -102,6 +91,15 @@ export component NotePanel {
                 Rectangle {
                     height: 44px;
                     TextInput {
+                        property <bool> wanted: root.focus-title;
+                        function take-focus() {
+                            if self.wanted {
+                                self.focus();
+                                root.focus-title = false;
+                            }
+                        }
+                        init => { self.take-focus(); }
+                        changed wanted => { self.take-focus(); }
                         text <=> root.title;
                         width: parent.width;
                         color: Tokens.text;
@@ -121,6 +119,12 @@ export component NotePanel {
                         font-size: 28px;
                         font-weight: 800;
                     }
+                }
+                if root.body-warning != "": Text {
+                    text: root.body-warning;
+                    color: root.body-full ? Tokens.danger : Tokens.muted;
+                    font-weight: 600;
+                    wrap: word-wrap;
                 }
                 body-scroll := Flickable {
                     vertical-stretch: 1;

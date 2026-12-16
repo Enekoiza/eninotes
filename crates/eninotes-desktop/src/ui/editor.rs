@@ -47,6 +47,27 @@ impl Editor {
             focus_title: false,
         }
     }
+
+    /// Takes the body typed, unless it is too large to be saved (NFR-17).
+    pub(crate) fn take_body(&mut self, body: &str) -> bool {
+        let fits = body.len() <= MAX_BODY_BYTES;
+        self.refused = !fits;
+        if fits {
+            self.body = body.to_owned();
+        }
+        fits
+    }
+
+    /// What to say about the size of the body, and whether text was refused.
+    pub(crate) fn body_warning(&self) -> Option<(&'static str, bool)> {
+        if self.refused {
+            Some((strings::BODY_FULL, true))
+        } else if body_size(&self.body) != BodySize::Fits {
+            Some((strings::BODY_NEAR_LIMIT, false))
+        } else {
+            None
+        }
+    }
 }
 
 /// Saves the open note once it is due, and wakes the app up for it.
@@ -104,10 +125,14 @@ fn source(editor: &mut Editor, ui: &mut Ui) {
         title.request_focus();
     }
 
-    if editor.refused {
-        ui.colored_label(ui.visuals().error_fg_color, strings::BODY_FULL);
-    } else if body_size(&editor.body) != BodySize::Fits {
-        ui.colored_label(ui.visuals().warn_fg_color, strings::BODY_NEAR_LIMIT);
+    if let Some((warning, full)) = editor.body_warning() {
+        let visuals = ui.visuals();
+        let colour = if full {
+            visuals.error_fg_color
+        } else {
+            visuals.warn_fg_color
+        };
+        ui.colored_label(colour, warning);
     }
 
     let mut changed = title.changed();

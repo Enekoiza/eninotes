@@ -165,6 +165,16 @@ fn typing_after_a_refused_close_asks_again() {
 }
 
 #[test]
+fn a_body_over_the_limit_after_a_refused_close_does_not_ask_again() {
+    let (shell, _dir) = unwritable();
+    assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
+    let large = "a".repeat(MAX_BODY_BYTES + 1);
+    shell.window().invoke_body_edited(large.into());
+    assert!(shell.window().get_close_refused());
+    assert_eq!(close(&shell), WindowEventDispatchResult::Accepted);
+}
+
+#[test]
 fn closing_again_once_it_can_be_written_saves_and_closes() {
     let (shell, dir) = unwritable();
     assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
@@ -251,12 +261,11 @@ fn the_preview_is_not_rebuilt_when_the_note_is_unchanged() {
     let (shell, _dir) = shell();
     shell.window().invoke_open_card(0);
     shell.window().invoke_show_preview(true);
-    let sentinel = slint::StyledText::from_plain_text("centinela");
-    shell.window().set_preview_text(sentinel.clone());
+    shell.window().set_preview_blocks(Default::default());
     shell.render();
-    assert_eq!(shell.window().get_preview_text(), sentinel);
+    assert_eq!(shell.window().get_preview_blocks().row_count(), 0);
     shell.window().invoke_body_edited("Otro".into());
-    assert_ne!(shell.window().get_preview_text(), sentinel);
+    assert_eq!(shell.window().get_preview_blocks().row_count(), 2);
 }
 
 /// A shell with the second note open, edited to be far taller than the window.
@@ -295,9 +304,10 @@ fn quick_drag_up(shell: &SlintApp, top: slint::LogicalPosition) {
     });
 }
 
+/// The last block of the preview in sight: the body of the long note.
 fn preview_content(shell: &SlintApp) -> ElementHandle {
-    ElementHandle::find_by_element_id(shell.window(), "NotePanel::preview-content")
-        .next()
+    ElementHandle::find_by_element_id(shell.window(), "NotePanel::row")
+        .last()
         .expect("the preview")
 }
 
