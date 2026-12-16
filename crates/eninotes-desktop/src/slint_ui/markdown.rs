@@ -7,16 +7,24 @@ use super::{BlockKind, PreviewBlock};
 /// One block of a note, as the preview draws it.
 #[derive(Debug, PartialEq)]
 pub(super) enum Block {
-    /// A paragraph or a list, as inline Markdown.
-    Text(String),
+    /// A paragraph or a list, as inline Markdown, and as written.
+    Text {
+        markdown: String,
+        written: String,
+    },
     Heading {
         level: u8,
         markdown: String,
+        written: String,
     },
     Code(String),
-    Quote(String),
+    /// A block quote without its marks, and as written.
+    Quote {
+        markdown: String,
+        written: String,
+    },
     Rule,
-    /// What the preview cannot draw (tables, images, HTML), as written.
+    /// What the preview cannot draw (tables, images, block HTML), as written.
     Plain(String),
 }
 
@@ -43,7 +51,7 @@ pub(super) fn blocks(body: &str) -> Vec<Block> {
                 }
                 Event::End(_) => depth -= 1,
                 Event::Rule => inside.rule = true,
-                Event::Html(_) | Event::InlineHtml(_) => inside.unsupported = true,
+                Event::Html(_) => inside.unsupported = true,
                 Event::Text(text) => inside.text.push_str(text),
                 _ => {}
             }
@@ -83,10 +91,20 @@ pub(super) fn blocks(body: &str) -> Vec<Block> {
                         .clone()
                         .map_or_else(String::new, |c| body[c].trim_end().to_owned()),
                 ),
+                written: source.to_owned(),
             },
-            Tag::Paragraph => Block::Text(linked(source.to_owned())),
-            Tag::List(_) if !nested => Block::Text(linked(source.to_owned())),
-            Tag::BlockQuote(_) if !nested => Block::Quote(linked(unquoted(source))),
+            Tag::Paragraph => Block::Text {
+                markdown: linked(source.to_owned()),
+                written: source.to_owned(),
+            },
+            Tag::List(_) if !nested => Block::Text {
+                markdown: linked(source.to_owned()),
+                written: source.to_owned(),
+            },
+            Tag::BlockQuote(_) if !nested => Block::Quote {
+                markdown: linked(unquoted(source)),
+                written: source.to_owned(),
+            },
             _ => Block::Plain(source.to_owned()),
         });
     }
@@ -189,14 +207,18 @@ fn all_bold(markdown: &str) -> bool {
 pub(super) fn preview(title: &str, body: &str) -> Vec<PreviewBlock> {
     let mut rows = vec![plain(BlockKind::Title, title)];
     rows.extend(blocks(body).into_iter().map(|block| match block {
-        Block::Text(markdown) => styled(BlockKind::Text, 0, &markdown, &markdown),
-        Block::Heading { level, markdown } => {
-            let heading = markdown
-                .split_once("\n\n")
-                .map_or(markdown.as_str(), |(h, _)| h);
-            styled(BlockKind::Heading, level, &bold_heading(&markdown), heading)
-        }
-        Block::Quote(markdown) => styled(BlockKind::Quote, 0, &markdown, &markdown),
+        Block::Text { markdown, written } => styled(BlockKind::Text, 0, &markdown, &written),
+        Block::Heading {
+            level,
+            markdown,
+            written,
+        } => styled(
+            BlockKind::Heading,
+            level,
+            &bold_heading(&markdown),
+            &written,
+        ),
+        Block::Quote { markdown, written } => styled(BlockKind::Quote, 0, &markdown, &written),
         Block::Code(code) => plain(BlockKind::Code, &code),
         Block::Rule => plain(BlockKind::Rule, ""),
         Block::Plain(text) => plain(BlockKind::Plain, &text),
@@ -231,10 +253,29 @@ mod tests {
 
     use Block::{Code, Heading, Plain, Quote, Rule, Text};
 
-    fn heading(level: u8, text: &str) -> Block {
+    fn heading(level: u8, markdown: &str, written: &str) -> Block {
         Heading {
             level,
-            markdown: text.to_owned(),
+            markdown: markdown.to_owned(),
+            written: written.to_owned(),
+        }
+    }
+
+    fn text(source: &str) -> Block {
+        linked_text(source, source)
+    }
+
+    fn linked_text(markdown: &str, written: &str) -> Block {
+        Text {
+            markdown: markdown.to_owned(),
+            written: written.to_owned(),
+        }
+    }
+
+    fn quote(markdown: &str, written: &str) -> Block {
+        Quote {
+            markdown: markdown.to_owned(),
+            written: written.to_owned(),
         }
     }
 
@@ -243,10 +284,10 @@ mod tests {
         assert_eq!(
             blocks("# Uno\n### Tres ###\nDos\n---\n#"),
             [
-                heading(1, "Uno"),
-                heading(3, "Tres"),
-                heading(2, "Dos"),
-                heading(1, "")
+                heading(1, "Uno", "# Uno"),
+                heading(3, "Tres", "### Tres ###"),
+                heading(2, "Dos", "Dos\n---"),
+                heading(1, "", "#")
             ]
         );
     }
@@ -256,7 +297,7 @@ mod tests {
         assert_eq!(
             blocks("Antes\n```sh\n# comentario\n\n  ls\n```\n    sangrado"),
             [
-                Text("Antes".into()),
+                text("Antes"),
                 Code("# comentario\n\n  ls".into()),
                 Code("sangrado".into())
             ]
@@ -267,7 +308,10 @@ mod tests {
     fn quotes_and_rules_are_blocks() {
         assert_eq!(
             blocks("> una **cita**\n> sigue\n\n---"),
-            [Quote("una **cita**\nsigue".into()), Rule]
+            [
+                quote("una **cita**\nsigue", "> una **cita**\n> sigue"),
+                Rule
+            ]
         );
     }
 
@@ -276,9 +320,9 @@ mod tests {
         assert_eq!(
             blocks("Un *párrafo* con `código`.\n\n- a\n  - b\n\n1. c"),
             [
-                Text("Un *párrafo* con `código`.".into()),
-                Text("- a\n  - b".into()),
-                Text("1. c".into())
+                text("Un *párrafo* con `código`."),
+                text("- a\n  - b"),
+                text("1. c")
             ]
         );
     }
@@ -291,9 +335,40 @@ mod tests {
                 Plain("|a|\n|-|\n|1|".into()),
                 Plain("![foto](f.png)".into()),
                 Plain("<p>x</p>".into()),
-                Text("**bien**".into())
+                text("**bien**")
             ]
         );
+    }
+
+    #[test]
+    fn inline_html_is_left_to_slint() {
+        assert_eq!(
+            blocks(
+                "Un <u>sub</u> y <font color=\"red\">rojo</font>\n\n- <u>a</u>\n\n> <u>c</u>\n\n# <u>T</u>"
+            ),
+            [
+                text("Un <u>sub</u> y <font color=\"red\">rojo</font>"),
+                text("- <u>a</u>"),
+                quote("<u>c</u>", "> <u>c</u>"),
+                heading(1, "<u>T</u>", "# <u>T</u>")
+            ]
+        );
+        assert_eq!(preview("T", "Un <u>sub</u>")[1].kind, BlockKind::Text);
+        assert_eq!(preview("T", "# <u>T</u>")[1].kind, BlockKind::Heading);
+    }
+
+    #[test]
+    fn a_block_slint_cannot_style_is_shown_as_written() {
+        for (body, written) in [
+            ("Ver <br> [x][e]\n\n[e]: /x", "Ver <br> [x][e]"),
+            ("> a <br> b", "> a <br> b"),
+            ("# a <br>", "# a <br>"),
+            ("Un <u>sin cerrar", "Un <u>sin cerrar"),
+        ] {
+            let row = &preview("T", body)[1];
+            assert_eq!(row.kind, BlockKind::Plain, "{body}");
+            assert_eq!(row.text.as_str(), written);
+        }
     }
 
     #[test]
@@ -312,8 +387,8 @@ mod tests {
         assert_eq!(
             blocks("Ver [esto][e].\n\nOtro párrafo\n\n[e]: https://example.com"),
             [
-                Text("Ver [esto][e].\n\n[e]: <>".into()),
-                Text("Otro párrafo".into())
+                linked_text("Ver [esto][e].\n\n[e]: <>", "Ver [esto][e]."),
+                text("Otro párrafo")
             ]
         );
     }
@@ -323,8 +398,11 @@ mod tests {
         assert_eq!(
             blocks("[uno] y [Dos][].\n\n[tres]\n\n[uno]: /1\n[dos]: /2\n[tres]: /3"),
             [
-                Text("[uno] y [Dos][].\n\n[Dos]: <>\n[uno]: <>".into()),
-                Text("[tres]\n\n[tres]: <>".into())
+                linked_text(
+                    "[uno] y [Dos][].\n\n[Dos]: <>\n[uno]: <>",
+                    "[uno] y [Dos][]."
+                ),
+                linked_text("[tres]\n\n[tres]: <>", "[tres]")
             ]
         );
     }
@@ -335,7 +413,7 @@ mod tests {
         let total: usize = blocks(&body)
             .iter()
             .map(|b| match b {
-                Text(s) => s.len(),
+                Text { markdown, .. } => markdown.len(),
                 _ => 0,
             })
             .sum();
