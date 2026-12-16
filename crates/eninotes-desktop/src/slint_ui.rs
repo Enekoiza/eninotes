@@ -14,11 +14,15 @@ use crate::{
     app::App,
     store::SearchHit,
     strings,
-    ui::editor::{Editor, Tab},
+    ui::{
+        self,
+        editor::{Editor, Tab},
+    },
     window::{Repaint, Window},
 };
 
 mod board;
+mod capture;
 mod dialog;
 mod drag;
 mod foot;
@@ -141,6 +145,7 @@ impl SlintApp {
         window.set_theme_names(foot::theme_names());
         drag::connect(&window);
         connect(&window, &view);
+        capture::connect(&window, &view);
         view.render();
         Ok(Self { window, view })
     }
@@ -194,9 +199,20 @@ impl View {
         let Ok(mut app) = self.app.try_borrow_mut() else {
             return;
         };
-        let before = app.revision();
+        let before = (app.revision(), app.capture.is_some());
         app.tick(&self.clock);
-        let changed = app.revision() != before;
+        // egui does this while it draws the capture.
+        ui::capture::autosave(&mut app, &self.clock);
+        // The capture opens and blinks without the board changing.
+        let lit = app
+            .capture
+            .as_mut()
+            .is_some_and(|capture| capture.highlighted(&self.clock));
+        let shown_lit = self
+            .window
+            .upgrade()
+            .is_some_and(|window| window.get_capture_highlight());
+        let changed = (app.revision(), app.capture.is_some()) != before || lit != shown_lit;
         drop(app);
         if changed {
             self.render();
@@ -293,6 +309,7 @@ impl View {
         }
         window.set_heading(heading.into());
         dialog::render(&window, app.dialog.as_ref());
+        capture::render(&window, app.capture.as_mut(), &self.clock);
         search::render(&window, &app, &mut self.hits_shown.borrow_mut());
         foot::render(&window, &app);
         trash::render(&window, &app);
@@ -450,6 +467,11 @@ fn labels() -> Labels {
         no_colour: strings::NO_COLOUR.into(),
         delete: strings::DELETE.into(),
         cancel: strings::CANCEL.into(),
+        save: strings::SAVE.into(),
+        capture: strings::CAPTURE.into(),
+        capture_title_field: strings::CAPTURE_TITLE_FIELD.into(),
+        capture_body_field: strings::CAPTURE_BODY_FIELD.into(),
+        capture_hint: strings::CAPTURE_HINT.into(),
         pin: strings::PIN.into(),
         unpin: strings::UNPIN.into(),
         pinned: strings::PINNED.into(),

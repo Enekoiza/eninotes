@@ -7,6 +7,7 @@ export component Button inherits Rectangle {
     in property <color> fill: Tokens.accent-soft;
     in property <color> ink: Tokens.text;
     in property <bool> active: true;
+    out property <bool> focused: focus.has-focus;
     callback clicked();
     callback got-focus();
     callback lost-focus(FocusReason);

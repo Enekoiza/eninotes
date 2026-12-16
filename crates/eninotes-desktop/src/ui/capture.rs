@@ -3,9 +3,9 @@
 use std::{sync::atomic::Ordering, time::Duration};
 
 use eframe::egui::{Button, Context, Id, Key, Modal, Modifiers, TextEdit, Ui};
-use eninotes_core::note::{BodySize, MAX_TITLE_CHARS, body_size};
+use eninotes_core::note::{BodySize, MAX_BODY_BYTES, MAX_TITLE_CHARS, body_size};
 
-use super::editor::Limited;
+use super::editor::{self, Limited};
 use crate::{
     app::App,
     store::{Result, Store},
@@ -31,9 +31,11 @@ fn lit(elapsed: f64) -> bool {
 
 #[derive(Default)]
 pub struct Capture {
-    title: String,
-    body: String,
+    pub(crate) title: String,
+    pub(crate) body: String,
     focus: bool,
+    /// Text was not taken because it does not fit.
+    refused: bool,
     /// The window goes back to the taskbar afterwards.
     was_minimised: bool,
     /// Closing was tried: Save and Cancel ask to be chosen.
@@ -75,6 +77,20 @@ impl Capture {
         self.written_at = Some(now);
     }
 
+    /// Takes what was typed, cut to the limits of a note (NFR-17).
+    pub(crate) fn edit(&mut self, title: &str, body: &str) {
+        self.title = title.chars().take(MAX_TITLE_CHARS).collect();
+        self.refused = body.len() > MAX_BODY_BYTES;
+        if !self.refused {
+            self.body = body.to_owned();
+        }
+        self.unsaved = true;
+    }
+
+    pub(crate) fn body_warning(&self) -> Option<(&'static str, bool)> {
+        editor::body_warning(&self.body, self.refused)
+    }
+
     /// Whether closing now would lose something typed.
     pub(crate) fn has_text(&self) -> bool {
         !self.title.is_empty() || !self.body.is_empty()
@@ -87,7 +103,7 @@ impl Capture {
     }
 
     /// Whether to draw the highlight in this frame.
-    fn highlighted(&mut self, window: &dyn Window) -> bool {
+    pub(crate) fn highlighted(&mut self, window: &dyn Window) -> bool {
         if !self.highlight {
             return false;
         }
@@ -98,6 +114,14 @@ impl Capture {
             window.request_repaint_after(Duration::from_secs_f64(next));
         }
         lit(elapsed)
+    }
+}
+
+/// Writes the draft of the open capture, if it is due.
+pub(crate) fn autosave(app: &mut App, window: &dyn Window) {
+    if let Some(mut capture) = app.capture.take() {
+        capture.keep_draft(app, window);
+        app.capture = Some(capture);
     }
 }
 
@@ -155,22 +179,24 @@ pub fn show(app: &mut App, ctx: &Context) {
         Answer::Waiting => {
             capture.keep_draft(app, ctx);
             app.capture = Some(capture);
-            return;
         }
-        Answer::Save => {
-            if !app.save_capture(&capture.title, &capture.body) {
-                // Nothing typed is lost if it could not be written.
-                app.capture = Some(capture);
-                return;
-            }
-        }
-        Answer::Discard => {}
+        Answer::Save => finish(app, capture, true, ctx),
+        Answer::Discard => finish(app, capture, false, ctx),
+    }
+}
+
+/// Closes the capture, saving it first if asked.
+pub(crate) fn finish(app: &mut App, capture: Capture, save: bool, window: &dyn Window) {
+    if save && !app.save_capture(&capture.title, &capture.body) {
+        // Nothing typed is lost if it could not be written.
+        app.capture = Some(capture);
+        return;
     }
     app.keep_draft("", "");
     if capture.was_minimised {
-        ctx.set_minimised(true);
+        window.set_minimised(true);
     }
-    ctx.request_repaint();
+    window.request_repaint();
 }
 
 fn form(capture: &mut Capture, ui: &mut Ui) -> Answer {
