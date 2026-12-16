@@ -1,6 +1,6 @@
 //! The Markdown of a note, split into the blocks the preview draws.
 
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use super::{BlockKind, PreviewBlock};
 
@@ -22,20 +22,7 @@ pub(super) enum Block {
 
 /// The blocks of `body`, in order.
 pub(super) fn blocks(body: &str) -> Vec<Block> {
-    let parser = Parser::new_ext(body, Options::ENABLE_TABLES);
-    // Each block is read on its own, so one that uses a reference link needs
-    // the definitions, wherever the note has them.
-    let mut definitions: Vec<_> = parser
-        .reference_definitions()
-        .iter()
-        .map(|(_, definition)| definition.span.clone())
-        .collect();
-    definitions.sort_by_key(|span| span.start);
-    let definitions: Vec<_> = definitions
-        .into_iter()
-        .map(|span| body[span].trim_end())
-        .collect();
-    let mut events = parser.into_offset_iter();
+    let mut events = Parser::new_ext(body, Options::ENABLE_TABLES).into_offset_iter();
     let mut blocks = Vec::new();
     while let Some((event, range)) = events.next() {
         let tag = match event {
@@ -68,10 +55,19 @@ pub(super) fn blocks(body: &str) -> Vec<Block> {
             inside.content = Some(start.min(inner.start)..end.max(inner.end));
         }
         let source = body[range].trim_end();
+        // Each block is read on its own, so its reference links need definitions.
+        // Only the link style shows, so each label gets an empty destination: the
+        // cost stays within the size of the block, however long the note's URLs are.
+        inside.labels.sort_unstable();
+        inside.labels.dedup();
         let linked = |mut markdown: String| {
-            if inside.reference && !definitions.is_empty() {
-                markdown.push_str("\n\n");
-                markdown.push_str(&definitions.join("\n"));
+            if !inside.labels.is_empty() {
+                markdown.push('\n');
+                for label in &inside.labels {
+                    markdown.push_str("\n[");
+                    markdown.push_str(label);
+                    markdown.push_str("]: <>");
+                }
             }
             markdown
         };
@@ -107,7 +103,8 @@ struct Inside {
     heading: bool,
     quote: bool,
     rule: bool,
-    reference: bool,
+    /// The labels of the reference links it uses.
+    labels: Vec<String>,
     unsupported: bool,
 }
 
@@ -120,8 +117,9 @@ impl Inside {
             Tag::Image { .. } | Tag::Table(_) | Tag::HtmlBlock => self.unsupported = true,
             Tag::Link {
                 link_type: LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut,
+                id,
                 ..
-            } => self.reference = true,
+            } => self.labels.push(id.to_string()),
             _ => {}
         }
     }
@@ -140,24 +138,63 @@ fn unquoted(source: &str) -> String {
         .join("\n")
 }
 
+/// A heading's Markdown made bold, with its link definitions after it.
+///
+/// Styled text has no weight to set, so the heading goes inside strong marks:
+/// `**`, or `__` when asterisks at its edges would merge with them. A heading
+/// neither pair covers whole is left as written.
+fn bold_heading(markdown: &str) -> String {
+    let (heading, definitions) = markdown.split_once("\n\n").unwrap_or((markdown, ""));
+    if heading.is_empty() {
+        return String::new();
+    }
+    // A backslash that ends a heading is literal; doubled, it still is, and
+    // it can no longer escape the closing marks.
+    let mut heading = heading.to_owned();
+    if heading.chars().rev().take_while(|&c| c == '\\').count() % 2 == 1 {
+        heading.push('\\');
+    }
+    for marks in ["**", "__"] {
+        let bold = format!("{marks}{heading}{marks}\n\n{definitions}");
+        if all_bold(&bold) {
+            return bold;
+        }
+    }
+    markdown.to_owned()
+}
+
+/// Whether `markdown` is one paragraph whose text is all inside strong marks,
+/// read as Slint reads it.
+fn all_bold(markdown: &str) -> bool {
+    let mut events = Parser::new_ext(markdown, Options::ENABLE_STRIKETHROUGH);
+    if !matches!(events.next(), Some(Event::Start(Tag::Paragraph))) {
+        return false;
+    }
+    let mut strong = 0usize;
+    for event in events {
+        match event {
+            Event::Start(Tag::Strong) => strong += 1,
+            Event::End(TagEnd::Strong) => strong = strong.saturating_sub(1),
+            Event::Start(Tag::Paragraph) | Event::Rule | Event::Html(_) => return false,
+            Event::Text(_) | Event::Code(_) | Event::InlineHtml(_) if strong == 0 => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 /// The rows of the preview: the title, then the blocks of the body.
 pub(super) fn preview(title: &str, body: &str) -> Vec<PreviewBlock> {
     let mut rows = vec![plain(BlockKind::Title, title)];
     rows.extend(blocks(body).into_iter().map(|block| match block {
         Block::Text(markdown) => styled(BlockKind::Text, 0, &markdown, &markdown),
         Block::Heading { level, markdown } => {
-            // Styled text has no weight to set, so the heading is made bold.
-            // Link definitions, after the blank line, stay outside the marks.
-            let (heading, definitions) = match markdown.split_once("\n\n") {
-                Some((heading, definitions)) => (heading, definitions),
-                None => (markdown.as_str(), ""),
-            };
-            let bold = if heading.is_empty() {
-                String::new()
-            } else {
-                format!("**{heading}**\n\n{definitions}")
-            };
-            styled(BlockKind::Heading, level, &bold, heading)
+            let heading = markdown
+                .split_once("\n\n")
+                .map_or(markdown.as_str(), |(h, _)| h);
+            styled(BlockKind::Heading, level, &bold_heading(&markdown), heading)
         }
         Block::Quote(markdown) => styled(BlockKind::Quote, 0, &markdown, &markdown),
         Block::Code(code) => plain(BlockKind::Code, &code),
@@ -271,13 +308,53 @@ mod tests {
     }
 
     #[test]
-    fn a_reference_link_keeps_its_destination() {
+    fn a_reference_link_stays_a_link() {
         assert_eq!(
             blocks("Ver [esto][e].\n\nOtro párrafo\n\n[e]: https://example.com"),
             [
-                Text("Ver [esto][e].\n\n[e]: https://example.com".into()),
+                Text("Ver [esto][e].\n\n[e]: <>".into()),
                 Text("Otro párrafo".into())
             ]
+        );
+    }
+
+    #[test]
+    fn each_block_gets_only_the_labels_it_uses() {
+        assert_eq!(
+            blocks("[uno] y [Dos][].\n\n[tres]\n\n[uno]: /1\n[dos]: /2\n[tres]: /3"),
+            [
+                Text("[uno] y [Dos][].\n\n[Dos]: <>\n[uno]: <>".into()),
+                Text("[tres]\n\n[tres]: <>".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn reference_links_cost_grows_with_the_note() {
+        let body = "[a]\n\n".repeat(2_000) + "[a]: /a\n[b]: " + &"u".repeat(50_000);
+        let total: usize = blocks(&body)
+            .iter()
+            .map(|b| match b {
+                Text(s) => s.len(),
+                _ => 0,
+            })
+            .sum();
+        assert!(total < 3 * body.len());
+    }
+
+    #[test]
+    fn headings_are_bold_whatever_their_edges() {
+        assert_eq!(bold_heading("Uno"), "**Uno**\n\n");
+        assert_eq!(bold_heading(""), "");
+        assert_eq!(bold_heading("*a*"), "***a***\n\n");
+        assert_eq!(bold_heading("a*"), "__a*__\n\n");
+        assert_eq!(bold_heading("a **"), "__a **__\n\n");
+        assert_eq!(bold_heading("_a"), "**_a**\n\n");
+        assert_eq!(bold_heading("a\\"), "**a\\\\**\n\n");
+        assert_eq!(bold_heading("*a_"), "*a_");
+        assert_eq!(
+            bold_heading("Ver [x][e]\n\n[e]: <>"),
+            "**Ver [x][e]**\n\n[e]: <>"
         );
     }
 }
