@@ -1,9 +1,11 @@
-//! The dialogs of the app that Slint draws so far: notebook names, deletion and
-//! emptying the trash.
+//! The dialogs of the app that Slint draws so far: notebook names, deletion,
+//! emptying the trash and closing with unsaved text.
 
 use std::rc::Rc;
 
 use eninotes_core::notebook::{MAX_NAME_CHARS, validate_name};
+
+use slint::ComponentHandle;
 
 use super::{MainWindow, View};
 use crate::{strings, ui::dialog::Dialog};
@@ -35,6 +37,13 @@ pub(super) fn render(window: &MainWindow, dialog: Option<&Dialog>) {
             "",
             true,
         ),
+        Some(Dialog::CloseUnsaved) => (
+            false,
+            strings::CLOSE_UNSAVED.to_owned(),
+            strings::CLOSE_ANYWAY,
+            "",
+            true,
+        ),
         _ => {
             window.set_dialog_open(false);
             return;
@@ -61,6 +70,7 @@ pub(super) fn connect(window: &MainWindow, view: &Rc<View>) {
     });
     let this = view.clone();
     window.on_dialog_accept_pressed(move || {
+        let mut close = false;
         this.change(|app| match app.dialog.take() {
             Some(Dialog::Name { id, name, focus }) => match (validate_name(&name), id) {
                 (Ok(valid), Some(id)) => app.rename_notebook(id, valid),
@@ -69,8 +79,16 @@ pub(super) fn connect(window: &MainWindow, view: &Rc<View>) {
             },
             Some(Dialog::DeleteNotebook { id, .. }) => app.delete_notebook(id),
             Some(Dialog::EmptyTrash) => app.empty_trash(),
+            Some(Dialog::CloseUnsaved) => {
+                app.close_anyway = true;
+                close = true;
+            }
             other => app.dialog = other,
         });
+        // Hiding the only window ends the event loop.
+        if close && let Some(window) = this.window.upgrade() {
+            let _ = window.hide();
+        }
     });
     let this = view.clone();
     window.on_dialog_cancelled(move || this.change(|app| app.dialog = None));

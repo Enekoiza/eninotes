@@ -112,7 +112,7 @@ fn a_callback_while_the_folder_dialog_is_open_is_ignored() {
     shell.window().invoke_export_all();
     assert!(notebook(&shell, "Entrada").unwrap().selected);
     assert_eq!(card_titles(&shell), cards);
-    assert!(!shell.window().get_close_refused());
+    assert!(!shell.window().get_dialog_open());
 }
 
 #[test]

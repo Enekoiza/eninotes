@@ -8,17 +8,23 @@ use std::{
 };
 
 use eninotes_core::note::MAX_TITLE_CHARS;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{
+    ComponentHandle, Model, ModelRc, SharedString, VecModel, winit_030::WinitWindowAccessor,
+};
 
 use crate::{
     app::App,
     store::SearchHit,
     strings,
-    ui::editor::{Editor, Tab},
+    ui::{
+        self,
+        editor::{Editor, Tab},
+    },
     window::{Repaint, Window},
 };
 
 mod board;
+mod capture;
 mod dialog;
 mod drag;
 mod foot;
@@ -38,6 +44,10 @@ const TICK: Duration = Duration::from_millis(100);
 struct SlintWindow {
     started: Instant,
     window: slint::Weak<MainWindow>,
+    /// A request to close is being answered.
+    closing: Cell<bool>,
+    /// The close guard kept the window open.
+    kept_open: Cell<bool>,
 }
 
 impl SlintWindow {
@@ -58,9 +68,8 @@ impl Window for SlintWindow {
         None
     }
 
-    /// Slint asks to close through its own callback, which does not run the guard.
     fn close_requested(&self) -> bool {
-        false
+        self.closing.get()
     }
 
     fn minimised(&self) -> Option<bool> {
@@ -83,12 +92,18 @@ impl Window for SlintWindow {
         self.with_window(|window| window.window().set_minimized(minimised));
     }
 
-    /// The close callback refuses on its own; see `connect`.
-    fn cancel_close(&self) {}
+    /// The close callback answers with this once the guard has run.
+    fn cancel_close(&self) {
+        self.kept_open.set(true);
+    }
 
     fn focus(&self) {
         self.with_window(|window| {
             let _ = window.show();
+            // Only there with the winit backend, not in the tests.
+            window
+                .window()
+                .with_winit_window(|winit| winit.focus_window());
         });
     }
 
@@ -112,9 +127,6 @@ struct View {
     clock: SlintWindow,
     /// The title and body the shown preview was built from.
     preview_of: RefCell<Option<(String, String)>>,
-    /// Whether a close was refused because the open note could not be saved; the
-    /// next close goes through. Cleared by typing and once nothing is left unsaved.
-    close_refused: Cell<bool>,
     /// The results the window shows.
     hits_shown: RefCell<Vec<SearchHit>>,
 }
@@ -128,9 +140,10 @@ impl SlintApp {
             clock: SlintWindow {
                 started: Instant::now(),
                 window: window.as_weak(),
+                closing: Cell::new(false),
+                kept_open: Cell::new(false),
             },
             preview_of: RefCell::new(None),
-            close_refused: Cell::new(false),
             hits_shown: RefCell::default(),
         });
         window.set_labels(labels());
@@ -138,6 +151,7 @@ impl SlintApp {
         window.set_theme_names(foot::theme_names());
         drag::connect(&window);
         connect(&window, &view);
+        capture::connect(&window, &view);
         view.render();
         Ok(Self { window, view })
     }
@@ -191,9 +205,20 @@ impl View {
         let Ok(mut app) = self.app.try_borrow_mut() else {
             return;
         };
-        let before = app.revision();
+        let before = (app.revision(), app.capture.is_some());
         app.tick(&self.clock);
-        let changed = app.revision() != before;
+        // egui does this while it draws the capture.
+        ui::capture::autosave(&mut app, &self.clock);
+        // The capture opens and blinks without the board changing.
+        let lit = app
+            .capture
+            .as_mut()
+            .is_some_and(|capture| capture.highlighted(&self.clock));
+        let shown_lit = self
+            .window
+            .upgrade()
+            .is_some_and(|window| window.get_capture_highlight());
+        let changed = (app.revision(), app.capture.is_some()) != before || lit != shown_lit;
         drop(app);
         if changed {
             self.render();
@@ -219,7 +244,6 @@ impl View {
             if let Some(editor) = app.editor.as_mut()
                 && action(editor)
             {
-                self.close_refused.set(false);
                 let since = editor.unsaved.map_or(now, |(since, _)| since);
                 editor.unsaved = Some((since, now));
             }
@@ -291,6 +315,7 @@ impl View {
         }
         window.set_heading(heading.into());
         dialog::render(&window, app.dialog.as_ref());
+        capture::render(&window, app.capture.as_mut(), &self.clock);
         search::render(&window, &app, &mut self.hits_shown.borrow_mut());
         foot::render(&window, &app);
         trash::render(&window, &app);
@@ -298,9 +323,6 @@ impl View {
             window.set_query(app.query.as_str().into());
         }
         window.set_preview(app.tab == Tab::Preview);
-        let unsaved = app.editor.as_ref().is_some_and(|e| e.unsaved.is_some());
-        self.close_refused.set(self.close_refused.get() && unsaved);
-        window.set_close_refused(self.close_refused.get());
         let warning = app.editor.as_ref().and_then(Editor::body_warning);
         let (warning, full) = warning.unwrap_or(("", false));
         window.set_body_warning(warning.into());
@@ -386,22 +408,17 @@ fn connect(window: &MainWindow, view: &Rc<View>) {
     });
     let this = view.clone();
     window.window().on_close_requested(move || {
-        // The dialogs that would answer the close guard are not drawn here yet:
-        // what can be saved is saved. A note that cannot be written keeps the
-        // window open once, with a warning; closing again gives it up. A capture
-        // draft stays in the store for the next start. A close while the app is
-        // busy is refused; the next one goes through normally.
+        // A close while the app is busy is refused; the next one goes through.
         let Ok(mut app) = this.app.try_borrow_mut() else {
             return slint::CloseRequestResponse::KeepWindowShown;
         };
-        let flushed = app.flush();
+        this.clock.closing.set(true);
+        this.clock.kept_open.set(false);
+        app.guard_close(&this.clock);
+        this.clock.closing.set(false);
         drop(app);
-        if flushed || this.close_refused.replace(true) {
+        if !this.clock.kept_open.get() {
             return slint::CloseRequestResponse::HideWindow;
-        }
-        // Minimised, the warning would not be seen.
-        if this.clock.minimised() == Some(true) {
-            this.clock.set_minimised(false);
         }
         this.render();
         slint::CloseRequestResponse::KeepWindowShown
@@ -450,13 +467,17 @@ fn labels() -> Labels {
         body_field: strings::BODY_FIELD.into(),
         claude: strings::FROM_CLAUDE_BADGE.into(),
         empty_board: SharedString::new(),
-        close_unsaved: strings::CLOSE_UNSAVED.into(),
         notebook_name: strings::NOTEBOOK_NAME.into(),
         rename: strings::RENAME.into(),
         colour: strings::COLOUR.into(),
         no_colour: strings::NO_COLOUR.into(),
         delete: strings::DELETE.into(),
         cancel: strings::CANCEL.into(),
+        save: strings::SAVE.into(),
+        capture: strings::CAPTURE.into(),
+        capture_title_field: strings::CAPTURE_TITLE_FIELD.into(),
+        capture_body_field: strings::CAPTURE_BODY_FIELD.into(),
+        capture_hint: strings::CAPTURE_HINT.into(),
         pin: strings::PIN.into(),
         unpin: strings::UNPIN.into(),
         pinned: strings::PINNED.into(),

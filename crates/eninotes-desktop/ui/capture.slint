@@ -1,0 +1,152 @@
+import { Tokens } from "tokens.slint";
+import { Labels } from "models.slint";
+import { Button } from "button.slint";
+
+// The quick capture into the Inbox, over whatever is on screen.
+export component CaptureDialog {
+    in property <Labels> labels;
+    in property <string> warning;
+    in property <bool> full;
+    // Closing was tried: the two ways out ask to be chosen.
+    in property <bool> highlight;
+    in-out property <string> title;
+    in-out property <string> body;
+    callback edited(string, string);
+    callback save();
+    callback discard();
+
+    Rectangle {
+        background: #00000066;
+        // A click outside does not discard what has been typed.
+        TouchArea { }
+    }
+
+    FocusScope {
+        width: 460px;
+        height: card.preferred-height;
+        // Tab goes round the capture and never to the window under it.
+        function step(back: bool) {
+            if title-field.has-focus {
+                if back { cancel.focus(); } else { field.focus(); }
+            } else if field.has-focus {
+                if back { title-field.focus(); } else { save.focus(); }
+            } else if save.focused {
+                if back { field.focus(); } else { cancel.focus(); }
+            } else {
+                if back { save.focus(); } else { title-field.focus(); }
+            }
+        }
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                self.step(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
+            if event.text == Key.Escape {
+                root.discard();
+                return accept;
+            }
+            if event.text == Key.Return && event.modifiers.control {
+                root.save();
+                return accept;
+            }
+            reject
+        }
+
+        card := Rectangle {
+            background: Tokens.surface;
+            border-radius: Tokens.radius-panel;
+            VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                Text {
+                    text: root.labels.capture;
+                    color: Tokens.text;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+                Rectangle {
+                    height: Tokens.control-height;
+                    border-radius: Tokens.radius-button;
+                    border-width: 1px;
+                    border-color: Tokens.field-border;
+                    background: Tokens.field;
+                    title-field := TextInput {
+                        x: 14px;
+                        width: parent.width - 28px;
+                        text <=> root.title;
+                        color: Tokens.text;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accessible-role: text-input;
+                        accessible-label: root.labels.capture-title-field;
+                        edited => { root.edited(root.title, root.body); }
+                    }
+                    Text {
+                        x: 14px;
+                        width: parent.width - 28px;
+                        vertical-alignment: center;
+                        visible: root.title == "";
+                        text: root.labels.title-field;
+                        color: Tokens.muted;
+                    }
+                }
+                Rectangle {
+                    height: 140px;
+                    border-radius: Tokens.radius-button;
+                    border-width: 1px;
+                    border-color: Tokens.field-border;
+                    background: Tokens.field;
+                    scroll := Flickable {
+                        x: 14px;
+                        y: 10px;
+                        width: parent.width - 28px;
+                        height: parent.height - 20px;
+                        mouse-drag-pan-enabled: false;
+                        content-height: max(self.height, field.preferred-height);
+                        field := TextInput {
+                            y: 0;
+                            width: parent.width;
+                            height: max(scroll.height, self.preferred-height);
+                            page-height: scroll.height;
+                            text <=> root.body;
+                            color: Tokens.text;
+                            wrap: word-wrap;
+                            single-line: false;
+                            accessible-role: text-input;
+                            accessible-label: root.labels.capture-body-field;
+                            init => { self.focus(); }
+                            edited => { root.edited(root.title, root.body); }
+                        }
+                    }
+                }
+                if root.warning != "": Text {
+                    text: root.warning;
+                    color: root.full ? Tokens.danger : Tokens.muted;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.labels.capture-hint;
+                    color: Tokens.muted;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: end;
+                    save := Button {
+                        text: root.labels.save;
+                        fill: root.highlight ? Tokens.accent : Tokens.accent-soft;
+                        ink: root.highlight ? Tokens.on-accent : Tokens.text;
+                        clicked => { root.save(); }
+                    }
+                    cancel := Button {
+                        text: root.labels.cancel;
+                        fill: root.highlight ? Tokens.accent : Tokens.accent-soft;
+                        ink: root.highlight ? Tokens.on-accent : Tokens.text;
+                        clicked => { root.discard(); }
+                    }
+                }
+            }
+        }
+    }
+}

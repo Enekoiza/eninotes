@@ -60,13 +60,18 @@ impl Editor {
 
     /// What to say about the size of the body, and whether text was refused.
     pub(crate) fn body_warning(&self) -> Option<(&'static str, bool)> {
-        if self.refused {
-            Some((strings::BODY_FULL, true))
-        } else if body_size(&self.body) != BodySize::Fits {
-            Some((strings::BODY_NEAR_LIMIT, false))
-        } else {
-            None
-        }
+        body_warning(&self.body, self.refused)
+    }
+}
+
+/// What to say about the size of a body, and whether text was refused.
+pub(super) fn body_warning(body: &str, refused: bool) -> Option<(&'static str, bool)> {
+    if refused {
+        Some((strings::BODY_FULL, true))
+    } else if body_size(body) != BodySize::Fits {
+        Some((strings::BODY_NEAR_LIMIT, false))
+    } else {
+        None
     }
 }
 
