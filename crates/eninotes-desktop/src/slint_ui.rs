@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eninotes_core::note::{MAX_BODY_BYTES, MAX_TITLE_CHARS};
+use eninotes_core::note::MAX_TITLE_CHARS;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
@@ -206,13 +206,14 @@ impl View {
         self.render();
     }
 
-    /// Records that the open note was typed in.
-    fn typed(&self, action: impl FnOnce(&mut Editor)) {
+    /// Records that the open note was typed in, if the action took the text.
+    fn typed(&self, action: impl FnOnce(&mut Editor) -> bool) {
         let now = self.clock.time();
-        self.close_refused.set(false);
         self.change(|app| {
-            if let Some(editor) = app.editor.as_mut() {
-                action(editor);
+            if let Some(editor) = app.editor.as_mut()
+                && action(editor)
+            {
+                self.close_refused.set(false);
                 let since = editor.unsaved.map_or(now, |(since, _)| since);
                 editor.unsaved = Some((since, now));
             }
@@ -359,22 +360,15 @@ fn connect(window: &MainWindow, view: &Rc<View>) {
     });
     let this = view.clone();
     window.on_title_edited(move |text| {
-        this.typed(|editor| editor.title = text.chars().take(MAX_TITLE_CHARS).collect());
+        this.typed(|editor| {
+            editor.title = text.chars().take(MAX_TITLE_CHARS).collect();
+            true
+        });
     });
     let this = view.clone();
     window.on_body_edited(move |text| {
-        if text.len() <= MAX_BODY_BYTES {
-            this.typed(|editor| {
-                editor.take_body(&text);
-            });
-        } else {
-            // What does not fit is not taken: the field shows the note again.
-            this.change(|app| {
-                if let Some(editor) = app.editor.as_mut() {
-                    editor.take_body(&text);
-                }
-            });
-        }
+        // What does not fit is not taken: the field shows the note again.
+        this.typed(|editor| editor.take_body(&text));
     });
     let this = view.clone();
     window.on_show_preview(move |on| {

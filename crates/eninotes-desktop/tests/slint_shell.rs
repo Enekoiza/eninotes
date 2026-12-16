@@ -165,6 +165,16 @@ fn typing_after_a_refused_close_asks_again() {
 }
 
 #[test]
+fn a_body_over_the_limit_after_a_refused_close_does_not_ask_again() {
+    let (shell, _dir) = unwritable();
+    assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
+    let large = "a".repeat(MAX_BODY_BYTES + 1);
+    shell.window().invoke_body_edited(large.into());
+    assert!(shell.window().get_close_refused());
+    assert_eq!(close(&shell), WindowEventDispatchResult::Accepted);
+}
+
+#[test]
 fn closing_again_once_it_can_be_written_saves_and_closes() {
     let (shell, dir) = unwritable();
     assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
