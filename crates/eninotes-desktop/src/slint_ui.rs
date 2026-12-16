@@ -8,7 +8,9 @@ use std::{
 };
 
 use eninotes_core::note::MAX_TITLE_CHARS;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{
+    ComponentHandle, Model, ModelRc, SharedString, VecModel, winit_030::WinitWindowAccessor,
+};
 
 use crate::{
     app::App,
@@ -98,6 +100,10 @@ impl Window for SlintWindow {
     fn focus(&self) {
         self.with_window(|window| {
             let _ = window.show();
+            // Only there with the winit backend, not in the tests.
+            window
+                .window()
+                .with_winit_window(|winit| winit.focus_window());
         });
     }
 
