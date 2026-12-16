@@ -33,9 +33,13 @@ export component Sidebar {
     property <bool> menu-default;
     // Whether the notebooks had the keyboard when it last went to a dialog or a menu.
     property <bool> keyboard-home;
+    // The same for the button that creates a notebook.
+    property <bool> button-home;
     changed blocked => {
         if !root.blocked && root.keyboard-home {
             list-scope.focus();
+        } else if !root.blocked && root.button-home {
+            new-button.focus();
         }
     }
 
@@ -111,9 +115,15 @@ export component Sidebar {
             height: 48px;
             vertical-alignment: center;
         }
-        Button {
+        new-button := Button {
             text: root.labels.new-notebook;
             clicked => { root.new-notebook(); }
+            got-focus => { root.button-home = true; }
+            lost-focus(reason) => {
+                if !root.blocked && reason != FocusReason.popup-activation && reason != FocusReason.window-activation {
+                    root.button-home = false;
+                }
+            }
         }
         list-drop := DropArea {
         vertical-stretch: 1;

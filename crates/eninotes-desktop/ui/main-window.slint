@@ -228,6 +228,7 @@ export component MainWindow inherits Window {
         naming: root.dialog-naming;
         valid: root.dialog-valid;
         name <=> root.dialog-name;
+        covered: root.capture-open;
         edited(text) => { root.dialog-edited(text); }
         accepted => { root.dialog-accept-pressed(); }
         cancelled => { root.dialog-cancelled(); }

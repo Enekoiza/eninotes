@@ -13,6 +13,13 @@ export component ModalDialog {
     callback edited(string);
     callback accepted();
     callback cancelled();
+    // Something is on top of the dialog, which takes the keyboard back afterwards.
+    in property <bool> covered;
+    changed covered => {
+        if !root.covered {
+            scope.take-focus();
+        }
+    }
 
     Rectangle {
         background: #00000066;
@@ -22,13 +29,36 @@ export component ModalDialog {
     scope := FocusScope {
         width: 440px;
         height: card.preferred-height;
+        public function take-focus() {
+            if root.naming {
+                field.focus();
+            } else {
+                self.focus();
+            }
+        }
+        // Tab goes round the dialog and never to the window under it.
+        function step(back: bool) {
+            if field.has-focus {
+                if back { confirm.focus(); } else { cancel.focus(); }
+            } else if cancel.focused {
+                if back && root.naming { field.focus(); } else { confirm.focus(); }
+            } else if confirm.focused {
+                if !back && root.naming { field.focus(); } else { cancel.focus(); }
+            } else {
+                if back { confirm.focus(); } else { cancel.focus(); }
+            }
+        }
         capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                self.step(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
             if event.text == Key.Escape {
                 root.cancelled();
                 return accept;
             }
-            // In a confirmation Enter presses the focused button instead.
-            if event.text == Key.Return && root.naming {
+            // On a button, Enter presses that button instead.
+            if event.text == Key.Return && field.has-focus {
                 if root.valid {
                     root.accepted();
                 }
@@ -36,7 +66,7 @@ export component ModalDialog {
             }
             reject
         }
-        init => { if !root.naming { self.focus(); } }
+        init => { self.take-focus(); }
 
         card := Rectangle {
             background: Tokens.surface;
@@ -44,40 +74,47 @@ export component ModalDialog {
             VerticalLayout {
                 padding: 24px;
                 spacing: 16px;
-                Text {
-                    text: root.message;
-                    color: Tokens.text;
-                    font-size: 18px;
-                    font-weight: 700;
-                    wrap: word-wrap;
-                }
-                if root.naming: Rectangle {
-                    height: Tokens.control-height;
-                    border-radius: Tokens.radius-button;
-                    border-width: 1px;
-                    border-color: Tokens.field-border;
-                    background: Tokens.field;
-                    field := TextInput {
-                        x: 14px;
-                        width: parent.width - 28px;
-                        text <=> root.name;
+                VerticalLayout {
+                    Text {
+                        text: root.message;
                         color: Tokens.text;
-                        vertical-alignment: center;
-                        single-line: true;
-                        accessible-role: text-input;
-                        accessible-label: root.labels.notebook-name;
-                        init => { self.focus(); }
-                        edited => { root.edited(self.text); }
+                        font-size: 18px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    // Always there, so that Tab can reach it; flat when there is no name to type.
+                    Rectangle {
+                        height: root.naming ? Tokens.control-height + 16px : 0;
+                        visible: root.naming;
+                        Rectangle {
+                            y: 16px;
+                            height: Tokens.control-height;
+                            border-radius: Tokens.radius-button;
+                            border-width: 1px;
+                            border-color: Tokens.field-border;
+                            background: Tokens.field;
+                            field := TextInput {
+                                x: 14px;
+                                width: parent.width - 28px;
+                                text <=> root.name;
+                                color: Tokens.text;
+                                vertical-alignment: center;
+                                single-line: true;
+                                accessible-role: text-input;
+                                accessible-label: root.labels.notebook-name;
+                                edited => { root.edited(self.text); }
+                            }
+                        }
                     }
                 }
                 HorizontalLayout {
                     spacing: 12px;
                     alignment: end;
-                    Button {
+                    cancel := Button {
                         text: root.labels.cancel;
                         clicked => { root.cancelled(); }
                     }
-                    Button {
+                    confirm := Button {
                         text: root.accept-text;
                         fill: Tokens.accent;
                         ink: Tokens.on-accent;

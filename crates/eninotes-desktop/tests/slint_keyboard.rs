@@ -1,6 +1,8 @@
 //! The Slint board and sidebar driven with the keyboard (NFR-12).
 mod common;
 
+use std::sync::atomic::Ordering;
+
 use common::shell::{
     card, card_titles, centre, click, element, long_sidebar, notebook, notebook_names, press,
     select, shell,
@@ -187,4 +189,65 @@ fn the_focus_ring_stays_on_a_notebook_when_the_list_gets_shorter() {
     shell.window().invoke_dialog_accept_pressed();
     slint::platform::update_timers_and_animations();
     assert_eq!(shell.window().get_focused_notebook(), 0);
+}
+
+#[test]
+fn tab_stays_inside_a_dialog() {
+    let (shell, _dir) = shell();
+    shell.window().invoke_new_notebook();
+    // The field, Cancel, Save and the field again.
+    for _ in 0..3 {
+        press(&shell, &[], Key::Tab);
+    }
+    press(&shell, &[], "x");
+    assert_eq!(shell.window().get_dialog_name(), "x");
+    for _ in 0..3 {
+        press(&shell, &[Key::Shift], Key::Tab);
+    }
+    press(&shell, &[], "y");
+    assert_eq!(shell.window().get_dialog_name(), "xy");
+}
+
+#[test]
+fn tab_stays_inside_the_capture() {
+    let (shell, _dir) = shell();
+    shell.change(|app| app.capture_signal().store(true, Ordering::SeqCst));
+    shell.tick();
+    // The text, Save, Cancel and the title.
+    for _ in 0..3 {
+        press(&shell, &[], Key::Tab);
+    }
+    press(&shell, &[], "t");
+    assert_eq!(shell.window().get_capture_title(), "t");
+    for _ in 0..3 {
+        press(&shell, &[Key::Shift], Key::Tab);
+    }
+    press(&shell, &[], "b");
+    assert_eq!(shell.window().get_capture_body(), "b");
+}
+
+#[test]
+fn a_dialog_has_the_keyboard_again_after_a_capture_over_it() {
+    let (shell, _dir) = shell();
+    shell.window().invoke_new_notebook();
+    press(&shell, &[], "a");
+    shell.change(|app| app.capture_signal().store(true, Ordering::SeqCst));
+    shell.tick();
+    press(&shell, &[], Key::Escape);
+    assert!(shell.window().get_dialog_open());
+    press(&shell, &[], Key::Escape);
+    assert!(!shell.window().get_dialog_open());
+}
+
+#[test]
+fn a_cancelled_dialog_gives_the_keyboard_back_to_new_notebook() {
+    let (shell, _dir) = shell();
+    select(&shell, "Entrada");
+    press(&shell, &[Key::Shift], Key::Tab);
+    press(&shell, &[], Key::Return);
+    assert!(shell.window().get_dialog_open());
+    press(&shell, &[], Key::Escape);
+    assert!(!shell.window().get_dialog_open());
+    press(&shell, &[], Key::Return);
+    assert!(shell.window().get_dialog_open());
 }
