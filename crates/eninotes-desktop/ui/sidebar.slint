@@ -199,7 +199,7 @@ export component Sidebar {
                     self.content-y = self.height - self.row-y(index) - self.row-height;
                 }
             }
-            // The gap under `y` (in the list): rows whose centre is above it, as egui counts them.
+            // The gap under `y` (in the list): rows whose centre is above it.
             function gap-at(y: length) -> int {
                 return max(0, min(root.notebooks.length,
                     ceil((y - self.content-y - self.row-height / 2) / (self.row-height + self.row-gap))));
