@@ -1,8 +1,11 @@
 //! A store in a temporary folder, shared by the integration tests.
 #![allow(dead_code)] // Each test binary uses its own subset.
 
+pub mod mcp_fake;
 pub mod shell;
+pub mod sync_fake;
 pub mod ui;
+pub mod update_fake;
 
 use std::{
     path::Path,

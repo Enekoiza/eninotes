@@ -3,100 +3,17 @@
 
 mod common;
 
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex, atomic::Ordering},
-};
+use std::sync::atomic::Ordering;
 
 use common::{
-    TestStore, body_of, sql,
+    TestStore, sql,
     ui::{UiTest, start_with},
+    update_fake::{Fake, Now},
 };
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
-use eninotes_desktop::{
-    strings,
-    update::{UpdateService, UpdateState},
-};
-use jiff::{SignedDuration, Timestamp};
-
-struct Shared {
-    state: UpdateState,
-    checks: usize,
-    installs: usize,
-    finishes: usize,
-    body_at_finish: Option<String>,
-    db: Option<PathBuf>,
-}
-
-#[derive(Clone)]
-struct Fake(Arc<Mutex<Shared>>);
-
-impl Fake {
-    fn in_state(state: UpdateState) -> Self {
-        Self(Arc::new(Mutex::new(Shared {
-            state,
-            checks: 0,
-            installs: 0,
-            finishes: 0,
-            body_at_finish: None,
-            db: None,
-        })))
-    }
-
-    fn with<T>(&self, read: impl FnOnce(&mut Shared) -> T) -> T {
-        read(&mut self.0.lock().unwrap())
-    }
-}
-
-impl UpdateService for Fake {
-    fn state(&self) -> UpdateState {
-        self.with(|s| s.state.clone())
-    }
-    fn check(&self) {
-        self.with(|s| s.checks += 1);
-    }
-    fn install(&self) {
-        self.with(|s| {
-            s.installs += 1;
-            s.state = UpdateState::Installing;
-        });
-    }
-    fn finish_install(&self) {
-        let db = self.with(|s| {
-            s.finishes += 1;
-            s.db.clone()
-        });
-        let body = db.map(|dir| body_of(&dir, "Abierta"));
-        self.with(|s| {
-            if body.is_some() {
-                s.body_at_finish = body;
-            }
-            s.state = UpdateState::Installing;
-        });
-    }
-}
-
-/// A clock the tests move by hand.
-#[derive(Clone)]
-struct Now(Arc<Mutex<Timestamp>>);
-
-impl Now {
-    fn new() -> Self {
-        Self(Arc::new(Mutex::new(
-            "2026-12-06T10:00:00Z".parse().unwrap(),
-        )))
-    }
-
-    fn advance(&self, by: SignedDuration) {
-        *self.0.lock().unwrap() += by;
-    }
-
-    fn source(&self) -> Box<dyn Fn() -> Timestamp> {
-        let time = self.0.clone();
-        Box::new(move || *time.lock().unwrap())
-    }
-}
+use eninotes_desktop::{strings, update::UpdateState};
+use jiff::SignedDuration;
 
 fn app_with(test: TestStore, fake: &Fake, now: &Now) -> UiTest {
     let (service, source) = (fake.clone(), now.source());
