@@ -167,7 +167,7 @@ export component McpView {
     callback new-remote-key();
     callback ask-revoke-remote();
 
-    // Slint has no clipboard of its own to call: a field that is never seen copies for it.
+    // Slint has no clipboard of its own to call: a field that is never seen copies for it, and is emptied again so no key stays behind.
     clip := TextInput {
         width: 0;
         height: 0;
@@ -178,6 +178,7 @@ export component McpView {
         clip.text = text;
         clip.select-all();
         clip.copy();
+        clip.text = "";
     }
 
     flick := Flickable {
