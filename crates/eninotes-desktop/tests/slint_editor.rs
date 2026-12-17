@@ -111,3 +111,48 @@ fn a_new_note_takes_the_focus_from_the_open_one() {
     press(&shell, &[], "c");
     assert_eq!(shell.window().get_note_title(), "c");
 }
+
+#[test]
+fn a_failed_save_keeps_the_text() {
+    let (shell, dir) = shell();
+    shell.window().invoke_open_card(1);
+    sql(
+        dir.path(),
+        "CREATE TRIGGER full_disk BEFORE UPDATE OF body ON notes
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    );
+    shell.window().invoke_body_edited("uno".into());
+    std::thread::sleep(Duration::from_millis(1100));
+    shell.tick();
+    assert!(!shell.window().get_error().is_empty());
+
+    // Leaving the note would lose what could not be written.
+    shell.window().invoke_open_card(0);
+    assert_eq!(shell.window().get_note_title(), "Segunda");
+
+    sql(dir.path(), "DROP TRIGGER full_disk");
+    std::thread::sleep(Duration::from_millis(1100));
+    shell.tick();
+    assert_eq!(body_of(dir.path(), "Segunda"), "uno");
+}
+
+#[test]
+fn a_refused_insertion_changes_nothing_that_is_stored() {
+    let (shell, dir, body) = nearly_full(3);
+    std::thread::sleep(Duration::from_millis(1100));
+    shell.tick();
+    shell
+        .window()
+        .invoke_body_edited(format!("{body}123456").into());
+    std::thread::sleep(Duration::from_millis(1100));
+    shell.tick();
+    assert_eq!(body_of(dir.path(), "Segunda").len(), MAX_BODY_BYTES - 3);
+
+    // What fits is taken.
+    shell
+        .window()
+        .invoke_body_edited(format!("{body}12").into());
+    std::thread::sleep(Duration::from_millis(1100));
+    shell.tick();
+    assert_eq!(body_of(dir.path(), "Segunda").len(), MAX_BODY_BYTES - 1);
+}

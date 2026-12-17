@@ -6,13 +6,13 @@ use std::path::PathBuf;
 
 use common::{
     TestStore,
-    mcp_fake::{Fake, Keys, URL, key, stored},
-    shell::{activate, pasted, retype, select, shell_with, shown},
+    mcp_fake::{Fake, Keys, URL, key, release, stored},
+    shell::{activate, pasted, retype, select, shell_with, shown, type_into},
 };
 use eninotes_desktop::{
     slint_ui::SlintApp,
     strings,
-    sync::{McpError, McpRequest},
+    sync::{McpError, McpRequest, SignInError},
 };
 use eninotes_proto::{McpActivity, McpTool, NotebookAccess};
 use eninotes_sync::{McpConnection, McpKeyStore};
@@ -300,4 +300,238 @@ fn copies_the_connector_url_and_key() {
     assert_eq!(pasted(&shell), format!("{URL}/mcp"));
     click(&shell, strings::MCP_COPY_REMOTE_KEY);
     assert_eq!(pasted(&shell), key("f00d"));
+}
+
+#[test]
+fn a_key_made_while_away_is_shown_once_on_return() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let (shell, _dir) = open(&fake, &keys);
+
+    fake.with(|s| s.hold = true);
+    click(&shell, strings::MCP_ENABLE);
+    click(&shell, strings::TRASH);
+    release(&fake);
+    shell.tick();
+    assert_eq!(stored(&keys), Some(key("beef")));
+
+    click(&shell, strings::MCP);
+    assert!(shown(&shell, &key("beef")));
+
+    click(&shell, strings::TRASH);
+    click(&shell, strings::MCP);
+    assert!(!shown(&shell, &key("beef")));
+}
+
+#[test]
+fn signing_out_forgets_the_key_on_this_pc() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let (shell, _dir) = open(&fake, &keys);
+    click(&shell, strings::MCP_ENABLE);
+    assert!(stored(&keys).is_some());
+
+    click(&shell, strings::SIGN_OUT);
+
+    assert_eq!(stored(&keys), None);
+}
+
+#[test]
+fn an_answer_arriving_after_sign_out_is_ignored() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let (shell, _dir) = open(&fake, &keys);
+
+    fake.with(|s| s.hold = true);
+    click(&shell, strings::MCP_ENABLE);
+    click(&shell, strings::SIGN_OUT);
+    fake.with(|s| s.signed_out = false);
+    release(&fake);
+    shell.tick();
+
+    assert_eq!(stored(&keys), None);
+    click(&shell, strings::MCP);
+    assert!(!shown(&shell, &key("beef")));
+}
+
+#[test]
+fn an_unseen_key_is_dropped_on_sign_out() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let (shell, _dir) = open(&fake, &keys);
+
+    fake.with(|s| s.hold = true);
+    click(&shell, strings::MCP_ENABLE);
+    click(&shell, strings::TRASH);
+    release(&fake);
+    shell.tick();
+    click(&shell, strings::SIGN_OUT);
+    fake.with(|s| s.signed_out = false);
+    click(&shell, strings::MCP);
+
+    assert!(!shown(&shell, &key("beef")));
+}
+
+const EMAIL: &str = "yo@example.com";
+
+/// The screen of a PC signed in as `EMAIL` on `URL`.
+fn open_signed_in(fake: &Fake, keys: &Keys) -> (SlintApp, tempfile::TempDir) {
+    let test = TestStore::new();
+    test.store.begin_session(URL, EMAIL, "device-a").unwrap();
+    let (shell, dir) = window_on(test, fake, keys);
+    activate(&shell, strings::MCP);
+    shell.tick();
+    (shell, dir)
+}
+
+/// The session runs out, and the next sign-in waits to be released.
+fn expire(shell: &SlintApp, fake: &Fake) {
+    fake.with(|s| {
+        s.expired = true;
+        s.sign_in_hold = true;
+    });
+    shell.tick();
+}
+
+fn sign_in_as(shell: &SlintApp, url: &str, email: &str) {
+    click(shell, strings::SIGN_IN);
+    type_into(shell, strings::SERVER_URL, url);
+    type_into(shell, strings::EMAIL, email);
+    type_into(shell, strings::PASSWORD, "secreto");
+    type_into(shell, strings::DEVICE_NAME, "Portátil");
+    click(shell, strings::SIGN_IN_BUTTON);
+}
+
+/// What the sign-in thread records before it answers.
+fn commit_sign_in(shell: &SlintApp, url: &str, email: &str) {
+    let (url, email) = (url.to_owned(), email.to_owned());
+    shell.change(move |app| {
+        app.store().begin_session(&url, &email, "device-b").unwrap();
+    });
+}
+
+fn finish_sign_in(shell: &SlintApp, fake: &Fake) {
+    fake.with(|s| s.sign_in_hold = false);
+    shell.tick();
+}
+
+/// One window per test: the testing backend starts once per thread.
+fn signing_in_as_forgets_the_key(url: &str, email: &str) {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let (shell, _dir) = open_signed_in(&fake, &keys);
+    click(&shell, strings::MCP_ENABLE);
+    expire(&shell, &fake);
+
+    sign_in_as(&shell, url, email);
+    // Already gone while the attempt is running.
+    assert_eq!(stored(&keys), None);
+    commit_sign_in(&shell, url, email);
+    finish_sign_in(&shell, &fake);
+
+    assert_eq!(stored(&keys), None);
+    click(&shell, strings::MCP);
+    assert!(!shown(&shell, &key("beef")));
+}
+
+#[test]
+fn signing_in_to_another_account_forgets_the_key() {
+    signing_in_as_forgets_the_key(URL, "otra@example.com");
+}
+
+#[test]
+fn signing_in_to_another_server_forgets_the_key() {
+    signing_in_as_forgets_the_key("https://otro.example.com", EMAIL);
+}
+
+#[test]
+fn signing_in_again_to_the_same_account_keeps_the_key() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let (shell, _dir) = open_signed_in(&fake, &keys);
+    click(&shell, strings::MCP_ENABLE);
+    expire(&shell, &fake);
+
+    sign_in_as(&shell, "https://notas.example.com/", " YO@example.com ");
+    assert_eq!(stored(&keys), Some(key("beef")));
+    commit_sign_in(&shell, URL, "YO@example.com");
+    finish_sign_in(&shell, &fake);
+
+    assert_eq!(stored(&keys), Some(key("beef")));
+}
+
+#[test]
+fn a_failed_sign_in_to_another_account_gives_the_key_back() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let (shell, _dir) = open_signed_in(&fake, &keys);
+    click(&shell, strings::MCP_ENABLE);
+    expire(&shell, &fake);
+    fake.with(|s| s.sign_in_error = Some(|| SignInError::Rejected));
+
+    sign_in_as(&shell, URL, "otra@example.com");
+    assert_eq!(stored(&keys), None);
+    finish_sign_in(&shell, &fake);
+
+    assert_eq!(stored(&keys), Some(key("beef")));
+}
+
+#[test]
+fn an_unseen_key_of_the_old_account_is_dropped_on_switch() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let (shell, _dir) = open_signed_in(&fake, &keys);
+
+    fake.with(|s| s.hold = true);
+    click(&shell, strings::MCP_ENABLE);
+    click(&shell, strings::TRASH);
+    release(&fake);
+    shell.tick();
+    expire(&shell, &fake);
+    sign_in_as(&shell, URL, "otra@example.com");
+    commit_sign_in(&shell, URL, "otra@example.com");
+    finish_sign_in(&shell, &fake);
+    click(&shell, strings::MCP);
+
+    assert!(!shown(&shell, &key("beef")));
+}
+
+#[test]
+fn revoking_the_remote_key_keeps_the_local_one() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let (shell, _dir) = open(&fake, &keys);
+    click(&shell, strings::MCP_ENABLE);
+    click(&shell, strings::MCP_REMOTE_ENABLE);
+
+    click(&shell, strings::MCP_REMOTE_REVOKE);
+    click(&shell, strings::MCP_REMOTE_REVOKE_CONFIRM);
+
+    assert!(fake.with(|s| s.remote_hint.is_none() && s.hint.is_some()));
+    assert_eq!(stored(&keys), Some(key("beef")));
+    assert!(!shown(&shell, &key("f00d")));
+}
+
+#[test]
+fn the_remote_key_leaves_the_local_integration_alone() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let (shell, _dir) = open(&fake, &keys);
+
+    click(&shell, strings::MCP_REMOTE_ENABLE);
+
+    assert!(shown(
+        &shell,
+        "claude.ai puede acceder con la clave que termina en «f00d»"
+    ));
+    assert!(shown(&shell, strings::MCP_OFF));
+}
+
+#[test]
+fn a_remote_key_made_while_away_is_shown_on_return() {
+    let (fake, keys) = (Fake::default(), Keys::default());
+    let (shell, _dir) = open(&fake, &keys);
+
+    fake.with(|s| s.hold = true);
+    click(&shell, strings::MCP_REMOTE_ENABLE);
+    click(&shell, strings::TRASH);
+    release(&fake);
+    shell.tick();
+
+    click(&shell, strings::MCP);
+    assert!(shown(&shell, &key("f00d")));
+
+    click(&shell, strings::TRASH);
+    click(&shell, strings::MCP);
+    assert!(!shown(&shell, &key("f00d")));
 }

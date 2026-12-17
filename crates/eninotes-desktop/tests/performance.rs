@@ -5,8 +5,10 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{TestStore, ui::start};
-use egui_kittest::kittest::Queryable;
+use common::{
+    TestStore,
+    shell::{activate, select, shell_on, type_into},
+};
 use eninotes_core::{board::Board, note::MAX_BODY_BYTES};
 use eninotes_desktop::strings;
 
@@ -64,13 +66,19 @@ fn five_thousand_notes() {
     // Close the database, so that opening it counts as part of starting.
     let TestStore { store, clock, dir } = test;
     drop(store);
-    let (mut ui, startup) = timed("startup to first frames", || {
-        start(TestStore::at(dir, clock))
+    let ((shell, _dir), startup) = timed("startup to first frames", || {
+        let started = shell_on(TestStore::at(dir, clock));
+        started.0.tick();
+        started.0.render();
+        started
     });
     assert!(startup < Duration::from_secs(1), "startup took {startup:?}");
 
     // A frame at 60 fps lasts 16.7 ms.
-    within(17, "one frame of the board", || ui.step());
+    within(17, "one frame of the board", || {
+        shell.tick();
+        shell.render();
+    });
 }
 
 #[test]
@@ -81,16 +89,21 @@ fn one_megabyte_note() {
     let mut body = line.repeat(MAX_BODY_BYTES / line.len() + 1);
     body.truncate(MAX_BODY_BYTES - 1000);
     test.note(test.inbox(), "Grande", &body);
-    let mut ui = start(test);
+    let (shell, _dir) = shell_on(test);
 
-    ui.get_by_label("Grande").click();
-    timed("opening it", || ui.step());
-    timed("an idle frame in the editor", || ui.step());
-    ui.get_by_label(strings::BODY_FIELD).focus();
-    ui.step();
-    ui.get_by_label(strings::BODY_FIELD).type_text("x");
-    timed("a keystroke", || ui.step());
-    ui.get_by_label(strings::PREVIEW).click();
-    ui.step();
-    timed("an idle frame in the preview", || ui.step());
+    select(&shell, "Grande");
+    timed("opening it", || shell.render());
+    timed("an idle frame in the editor", || {
+        shell.tick();
+        shell.render();
+    });
+    timed("a keystroke", || {
+        type_into(&shell, strings::BODY_FIELD, "x");
+        shell.render();
+    });
+    activate(&shell, strings::PREVIEW);
+    timed("an idle frame in the preview", || {
+        shell.tick();
+        shell.render();
+    });
 }

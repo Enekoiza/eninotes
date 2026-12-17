@@ -234,3 +234,61 @@ fn closing_highlights_save_and_cancel() {
     press_hotkey(&shell);
     assert!(!shell.window().get_capture_highlight());
 }
+
+#[test]
+fn closing_while_minimised_brings_the_capture_back() {
+    let (shell, _dir) = shell();
+    press_hotkey(&shell);
+    press(&shell, &[], "idea");
+    shell.window().window().set_minimized(true);
+    assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
+    assert!(!shell.window().window().is_minimized());
+    assert!(capturing(&shell));
+}
+
+#[test]
+fn a_capture_that_cannot_be_written_leaves_no_empty_note() {
+    let (shell, dir) = shell();
+    // The note is inserted empty first: only a body makes the write fail.
+    sql(
+        dir.path(),
+        "CREATE TRIGGER full_disk BEFORE INSERT ON notes WHEN NEW.body <> ''
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    );
+    sql(
+        dir.path(),
+        "CREATE TRIGGER full_disk_update BEFORE UPDATE OF body ON notes WHEN NEW.body <> ''
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    );
+    press_hotkey(&shell);
+    press(&shell, &[], "idea");
+    for _ in 0..2 {
+        press(&shell, &[Key::Control], Key::Return);
+    }
+
+    assert!(capturing(&shell));
+    assert_eq!(shell.window().get_cards().row_count(), 3);
+    shell.tick();
+    assert_eq!(shell.window().get_cards().row_count(), 3);
+}
+
+#[test]
+fn closing_anyway_still_keeps_a_capture() {
+    let (shell, dir) = shell();
+    shell.window().show().expect("the window");
+    shell.window().invoke_open_card(1);
+    sql(
+        dir.path(),
+        "CREATE TRIGGER full_disk BEFORE UPDATE OF body ON notes
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    );
+    shell.window().invoke_body_edited("uno".into());
+    assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
+    shell.window().invoke_dialog_accept_pressed();
+
+    press_hotkey(&shell);
+    press(&shell, &[], "idea");
+    assert_eq!(close(&shell), WindowEventDispatchResult::Rejected);
+    assert!(capturing(&shell));
+    assert!(!shell.window().get_dialog_open());
+}

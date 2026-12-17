@@ -7,10 +7,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use common::{
-    TestStore,
-    ui::{UiTest, start_with},
-};
+use common::{TestStore, shell::shell_with};
+use eninotes_desktop::slint_ui::SlintApp;
 use jiff::civil::{Date, date};
 
 /// A calendar the tests turn by hand.
@@ -32,9 +30,11 @@ impl Today {
     }
 }
 
-fn start_backing_up(folder: &Path, today: &Today) -> UiTest {
+fn start_backing_up(folder: &Path, today: &Today) -> (SlintApp, tempfile::TempDir) {
     let (folder, source) = (folder.to_owned(), today.source());
-    start_with(TestStore::new(), |app| app.with_backups(folder, source))
+    let (shell, dir) = shell_with(TestStore::new(), |app| app.with_backups(folder, source));
+    shell.tick();
+    (shell, dir)
 }
 
 #[test]
@@ -42,7 +42,7 @@ fn opening_the_app_makes_todays_backup() {
     let folder = tempfile::tempdir().unwrap();
     let today = Today::new(date(2026, 12, 6));
 
-    let _ui = start_backing_up(folder.path(), &today);
+    let _shell = start_backing_up(folder.path(), &today);
 
     assert!(folder.path().join("eninotes-2026-12-06.db").exists());
 }
@@ -51,11 +51,11 @@ fn opening_the_app_makes_todays_backup() {
 fn a_new_day_while_open_makes_another_backup() {
     let folder = tempfile::tempdir().unwrap();
     let today = Today::new(date(2026, 12, 6));
-    let mut ui = start_backing_up(folder.path(), &today);
+    let (shell, _dir) = start_backing_up(folder.path(), &today);
     assert!(!folder.path().join("eninotes-2026-12-07.db").exists());
 
     today.set(date(2026, 12, 7));
-    ui.step();
+    shell.tick();
 
     assert!(folder.path().join("eninotes-2026-12-06.db").exists());
     assert!(folder.path().join("eninotes-2026-12-07.db").exists());
@@ -65,11 +65,11 @@ fn a_new_day_while_open_makes_another_backup() {
 fn frames_within_the_same_day_make_no_more_copies() {
     let folder = tempfile::tempdir().unwrap();
     let today = Today::new(date(2026, 12, 6));
-    let mut ui = start_backing_up(folder.path(), &today);
+    let (shell, _dir) = start_backing_up(folder.path(), &today);
     let copy = folder.path().join("eninotes-2026-12-06.db");
     std::fs::remove_file(&copy).unwrap();
 
-    ui.step();
+    shell.tick();
 
     assert!(!copy.exists());
 }
@@ -82,8 +82,10 @@ fn a_failing_backup_does_not_stop_the_app() {
     std::fs::write(&blocked, "ocupado").unwrap();
     let today = Today::new(date(2026, 12, 6));
 
-    let mut ui = start_backing_up(&blocked, &today);
-    ui.step();
+    let (shell, _dir) = start_backing_up(&blocked, &today);
+    shell.tick();
 
-    assert!(!ui.state().store().notebooks().unwrap().is_empty());
+    let mut notebooks = 0;
+    shell.change(|app| notebooks = app.store().notebooks().unwrap().len());
+    assert!(notebooks > 0);
 }

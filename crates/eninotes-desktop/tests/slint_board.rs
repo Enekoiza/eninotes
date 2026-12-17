@@ -95,3 +95,22 @@ fn a_card_shows_when_it_was_changed_and_whether_claude_wrote_it() {
     assert!(!card.date.is_empty());
     assert!(!card.from_claude);
 }
+
+#[test]
+fn a_new_note_appears_first_and_is_stored() {
+    let (shell, _dir) = shell();
+    shell.window().invoke_new_note();
+
+    assert_eq!(
+        card_titles(&shell),
+        [strings::UNTITLED, "Primera", "Segunda", "Tercera"]
+    );
+    assert!(shell.window().get_cards().row_data(0).unwrap().selected);
+    let mut stored = Vec::new();
+    shell.change(|app| {
+        let inbox = app.store().notebooks().unwrap()[0].id;
+        stored = app.store().notes(inbox).unwrap();
+    });
+    let titles: Vec<_> = stored.iter().map(|note| note.title.as_str()).collect();
+    assert_eq!(titles, ["", "Primera", "Segunda", "Tercera"]);
+}
