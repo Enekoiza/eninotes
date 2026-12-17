@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag such as v0.2.0 builds the Windows installer, signs it for the
+# Pushing a tag such as v0.3.0 builds the Windows installer, signs it for the
 # updater and publishes both on a GitHub release. See packaging/README.md.
 on:
   push:
@@ -33,7 +33,7 @@ jobs:
         shell: pwsh
         run: |
           if ($env:GITHUB_REF_NAME -notmatch '^v\d+\.\d+\.\d+$') {
-            throw "Only stable tags such as v0.2.0 are released: $env:GITHUB_REF_NAME would be offered to every user as the latest version"
+            throw "Only stable tags such as v0.3.0 are released: $env:GITHUB_REF_NAME would be offered to every user as the latest version"
           }
           $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
             Where-Object name -eq 'eninotes-desktop' | ForEach-Object version

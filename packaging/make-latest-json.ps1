@@ -11,7 +11,7 @@
 param(
     # The signed installer; its .sig file must sit next to it.
     [Parameter(Mandatory)] [string] $Msi,
-    # The release tag, such as v0.2.0.
+    # The release tag, such as v0.3.0.
     [Parameter(Mandatory)] [string] $Tag,
     # owner/name on GitHub.
     [Parameter(Mandatory)] [string] $Repo,
