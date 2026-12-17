@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use eninotes_proto::McpTool;
-use slint::{ModelRc, SharedString, VecModel};
+use slint::SharedString;
 
 use super::{MainWindow, McpNotebookRow, McpState, McpToolRow, View, rows_if_changed};
 use crate::{
@@ -96,7 +96,9 @@ pub(super) fn render(window: &MainWindow, app: &App) {
             })
             .collect()
     });
-    window.set_mcp_activity(ModelRc::new(VecModel::from(activity)));
+    if let Some(model) = rows_if_changed(window.get_mcp_activity(), activity) {
+        window.set_mcp_activity(model);
+    }
 }
 
 fn notebook_rows(app: &App, draft: &Draft) -> Vec<McpNotebookRow> {

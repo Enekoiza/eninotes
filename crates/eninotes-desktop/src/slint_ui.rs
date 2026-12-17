@@ -49,9 +49,9 @@ const TICK: Duration = Duration::from_millis(100);
 struct SlintWindow {
     started: Instant,
     window: slint::Weak<MainWindow>,
-    /// A request to close is being answered.
     /// As the windowing system last said; unknown until it does.
     focused: Cell<Option<bool>>,
+    /// A request to close is being answered.
     closing: Cell<bool>,
     /// The close guard kept the window open.
     kept_open: Cell<bool>,
@@ -480,13 +480,21 @@ fn connect(window: &MainWindow, view: &Rc<View>) {
     });
 }
 
+/// What a winit event says of the focus of the window, if anything.
+fn focus_in(event: &winit::event::WindowEvent) -> Option<bool> {
+    match event {
+        winit::event::WindowEvent::Focused(focused) => Some(*focused),
+        _ => None,
+    }
+}
+
 /// Slint has no callback of its own for the focus of the window, so it comes
 /// from winit. Without that backend, as in the tests, nothing is heard.
 fn watch_focus(window: &MainWindow, view: &Rc<View>) {
     let this = view.clone();
     window.window().on_winit_window_event(move |_, event| {
-        if let winit::event::WindowEvent::Focused(focused) = event {
-            this.clock.focused.set(Some(*focused));
+        if let Some(focused) = focus_in(event) {
+            this.clock.focused.set(Some(focused));
         }
         EventResult::Propagate
     });
@@ -613,5 +621,23 @@ fn labels() -> Labels {
         sign_out: strings::SIGN_OUT.into(),
         devices: strings::DEVICES.into(),
         empty_trash: strings::EMPTY_TRASH.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::event::WindowEvent;
+
+    #[test]
+    fn a_focus_event_says_whether_the_window_has_the_focus() {
+        assert_eq!(focus_in(&WindowEvent::Focused(true)), Some(true));
+        assert_eq!(focus_in(&WindowEvent::Focused(false)), Some(false));
+    }
+
+    #[test]
+    fn other_events_say_nothing_of_the_focus() {
+        assert_eq!(focus_in(&WindowEvent::CloseRequested), None);
+        assert_eq!(focus_in(&WindowEvent::Occluded(true)), None);
     }
 }
