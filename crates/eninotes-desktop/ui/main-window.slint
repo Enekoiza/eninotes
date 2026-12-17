@@ -9,6 +9,7 @@ import { Results } from "results.slint";
 import { TrashView } from "trash.slint";
 import { SyncBar } from "sync-bar.slint";
 import { McpView } from "mcp.slint";
+import { AboutDialog } from "about.slint";
 import { UpdateBar } from "update-bar.slint";
 import { SignInDialog, DevicesDialog } from "account.slint";
 import { NotebookRow, CardRow, Labels, PreviewBlock, HitRow, TrashRow, SyncState, SignInState, DeviceRow, DevicesState, UpdateNotice, McpState, McpNotebookRow, McpToolRow } from "models.slint";
@@ -66,6 +67,7 @@ export component MainWindow inherits Window {
     in-out property <string> signin-device;
     in property <[NotebookRow]> move-targets;
     in property <bool> dialog-open;
+    in-out property <bool> about-open;
     in property <bool> dialog-naming;
     in property <bool> dialog-valid;
     in property <string> dialog-message;
@@ -78,7 +80,7 @@ export component MainWindow inherits Window {
     in property <bool> capture-full;
     in property <bool> capture-highlight;
     // Something on top of the window has the keyboard.
-    property <bool> modal-open: root.dialog-open || root.capture-open || root.signin.open || root.devices.open;
+    property <bool> modal-open: root.dialog-open || root.capture-open || root.signin.open || root.devices.open || root.about-open;
     in-out property <string> query;
     in-out property <int> focused-card;
     in-out property <int> focused-notebook;
@@ -197,6 +199,7 @@ export component MainWindow inherits Window {
                 show-trash => { root.show-trash(); }
                 mcp-offered: root.mcp.offered;
                 show-mcp => { root.show-mcp(); }
+                show-about => { root.about-open = true; }
                 new-notebook => { root.new-notebook(); }
                 rename(id) => { root.rename-notebook(id); }
                 delete(id) => { root.delete-notebook(id); }
@@ -340,6 +343,13 @@ export component MainWindow inherits Window {
         covered: root.capture-open;
         revoke(index) => { root.revoke-device(index); }
         closed => { root.dialog-cancelled(); }
+    }
+
+    if root.about-open: AboutDialog {
+        width: 100%;
+        height: 100%;
+        labels: root.labels;
+        closed => { root.about-open = false; }
     }
 
     if root.capture-open: CaptureDialog {

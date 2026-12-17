@@ -1,0 +1,58 @@
+import { Tokens } from "tokens.slint";
+import { Labels } from "models.slint";
+import { Button } from "button.slint";
+import { AboutSlint } from "std-widgets.slint";
+
+// The credit that Slint's royalty-free licence asks for.
+export component AboutDialog {
+    in property <Labels> labels;
+    callback closed();
+
+    Rectangle {
+        background: #00000066;
+        TouchArea { }
+    }
+
+    scope := FocusScope {
+        width: 440px;
+        height: card.preferred-height;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.closed();
+                return accept;
+            }
+            reject
+        }
+        init => { self.focus(); }
+
+        card := Rectangle {
+            background: Tokens.surface;
+            border-radius: Tokens.radius-panel;
+            VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+                Text {
+                    text: root.labels.about;
+                    color: Tokens.text;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+                AboutSlint { }
+                Text {
+                    text: root.labels.about-notice;
+                    color: Tokens.text;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: root.labels.about-notice;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    Button {
+                        text: root.labels.dismiss;
+                        clicked => { root.closed(); }
+                    }
+                }
+            }
+        }
+    }
+}
