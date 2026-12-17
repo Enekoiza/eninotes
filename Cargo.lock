@@ -1521,7 +1521,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "eninotes-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "loro_fractional_index",
  "pulldown-cmark",
@@ -1530,7 +1530,7 @@ dependencies = [
 
 [[package]]
 name = "eninotes-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cargo-packager-updater",
  "eninotes-core",
@@ -1555,7 +1555,7 @@ dependencies = [
 
 [[package]]
 name = "eninotes-mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eninotes-proto",
  "eninotes-sync",
@@ -1569,7 +1569,7 @@ dependencies = [
 
 [[package]]
 name = "eninotes-proto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "utoipa",
@@ -1577,7 +1577,7 @@ dependencies = [
 
 [[package]]
 name = "eninotes-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "axum",
@@ -1607,7 +1607,7 @@ dependencies = [
 
 [[package]]
 name = "eninotes-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eninotes-core",
  "eninotes-proto",
@@ -1621,7 +1621,7 @@ dependencies = [
 
 [[package]]
 name = "eninotes-sync"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eninotes-proto",
  "eninotes-store",
