@@ -1,6 +1,6 @@
 # Releasing the desktop app
 
-Pushing a tag such as `v0.2.0` runs `.github/workflows/release.yml`. It builds
+Pushing a tag such as `v0.3.0` runs `.github/workflows/release.yml`. It builds
 the Windows installer (MSI) with `cargo-packager`, signs it for the updater,
 writes `latest.json` and publishes all three on a GitHub release. Installed
 copies of the app read `latest.json` from the latest release, and offer the
@@ -65,7 +65,7 @@ These settings live on GitHub and cannot be kept in the repository.
 ## Publishing a version
 
 1. Raise `version` in the workspace `Cargo.toml` and merge it into `main`.
-2. Tag and push it: `git tag v0.2.0 && git push origin v0.2.0`. The tag must
+2. Tag and push it: `git tag v0.3.0 && git push origin v0.3.0`. The tag must
    equal the app version, or the workflow stops. Only plain `vX.Y.Z` tags are
    released; prerelease tags such as `v0.3.0-rc.1` stop the workflow.
 3. When the workflow ends, the release has `eninotes-desktop_<version>_x64_es-ES.msi`,

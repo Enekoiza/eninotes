@@ -143,6 +143,9 @@ pub fn notebook_in_trash(name: &str, notes: usize) -> String {
 }
 pub const RESTORE: &str = "Restaurar";
 
+pub const ABOUT: &str = "Acerca de";
+pub const ABOUT_NOTICE: &str = "Eninotes está hecha con Slint, bajo su licencia gratuita (royalty-free). Más información en https://slint.dev";
+
 pub const THEME: &str = "Tema";
 pub const THEME_SYSTEM: &str = "Del sistema";
 pub const THEME_LIGHT: &str = "Claro";

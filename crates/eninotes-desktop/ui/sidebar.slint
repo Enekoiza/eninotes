@@ -10,6 +10,7 @@ export component Sidebar {
     in property <bool> blocked;
     in property <bool> mcp-offered;
     callback show-mcp();
+    callback show-about();
     in-out property <int> focused;
     in property <[string]> theme-names;
     in property <int> theme;
@@ -303,6 +304,10 @@ export component Sidebar {
             Button {
                 text: root.labels.trash;
                 clicked => { root.show-trash(); }
+            }
+            Button {
+                text: root.labels.about;
+                clicked => { root.show-about(); }
             }
             theme-button := Button {
                 text: root.labels.theme;

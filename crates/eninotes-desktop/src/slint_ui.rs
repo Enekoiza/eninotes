@@ -560,6 +560,8 @@ fn labels() -> Labels {
         import: strings::IMPORT.into(),
         export_all: strings::EXPORT_ALL.into(),
         theme: strings::THEME.into(),
+        about: strings::ABOUT.into(),
+        about_notice: strings::ABOUT_NOTICE.into(),
         dismiss: strings::DISMISS.into(),
         only_this_notebook: strings::ONLY_THIS_NOTEBOOK.into(),
         no_results: strings::NO_RESULTS.into(),
