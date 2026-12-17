@@ -16,14 +16,19 @@ export component AboutDialog {
     scope := FocusScope {
         width: 440px;
         height: card.preferred-height;
-        key-pressed(event) => {
+        // Tab goes round the dialog and never to the window under it: Close is its only stop.
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                close.focus();
+                return accept;
+            }
             if event.text == Key.Escape {
                 root.closed();
                 return accept;
             }
             reject
         }
-        init => { self.focus(); }
+        init => { close.focus(); }
 
         card := Rectangle {
             background: Tokens.surface;
@@ -47,7 +52,7 @@ export component AboutDialog {
                 }
                 HorizontalLayout {
                     alignment: end;
-                    Button {
+                    close := Button {
                         text: root.labels.dismiss;
                         clicked => { root.closed(); }
                     }
