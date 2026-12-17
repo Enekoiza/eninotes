@@ -18,7 +18,9 @@ fn theme_persists() {
     // Close the app and start it again on the same folder.
     drop(shell);
     // The platform of the testing backend can be set once per process.
-    let TestStore { store, .. } = TestStore::at(dir, clock);
+    let TestStore {
+        store, dir: _dir, ..
+    } = TestStore::at(dir, clock);
     let shell = SlintApp::new(App::new(store).expect("load the store")).expect("the window");
     assert_eq!(shell.window().get_theme(), DARK);
 }
