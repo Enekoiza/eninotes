@@ -1,0 +1,67 @@
+import { Tokens } from "tokens.slint";
+import { Labels, SyncState } from "models.slint";
+import { Button } from "button.slint";
+
+// The sync state at the foot of the window, and what can be done about it.
+export component SyncBar inherits HorizontalLayout {
+    in property <Labels> labels;
+    in property <SyncState> state;
+    // Something is on top of the window; the button that had the keyboard gets it back.
+    in property <bool> blocked;
+    property <int> keyboard-home: 0;
+    callback sync-now();
+    callback sign-in();
+    callback sign-out();
+    callback show-devices();
+    spacing: 12px;
+
+    function left(reason: FocusReason) {
+        if !root.blocked && reason != FocusReason.popup-activation && reason != FocusReason.window-activation {
+            root.keyboard-home = 0;
+        }
+    }
+
+    if root.state.signed-in: Text {
+        text: root.state.text;
+        color: root.state.problem ? Tokens.danger : Tokens.muted;
+        vertical-alignment: center;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
+    if !root.state.signed-in: Rectangle {
+        horizontal-stretch: 1;
+    }
+    if root.state.signed-in: Button {
+        text: root.labels.sync-now;
+        active: root.state.can-sync;
+        clicked => { root.sync-now(); }
+    }
+    if !root.state.signed-in || root.state.expired: Button {
+        text: root.labels.sign-in;
+        property <bool> blocked: root.blocked;
+        changed blocked => {
+            if !self.blocked && root.keyboard-home == 1 {
+                self.focus();
+            }
+        }
+        got-focus => { root.keyboard-home = 1; }
+        lost-focus(reason) => { root.left(reason); }
+        clicked => { root.sign-in(); }
+    }
+    if root.state.signed-in && !root.state.expired: Button {
+        text: root.labels.devices;
+        property <bool> blocked: root.blocked;
+        changed blocked => {
+            if !self.blocked && root.keyboard-home == 2 {
+                self.focus();
+            }
+        }
+        got-focus => { root.keyboard-home = 2; }
+        lost-focus(reason) => { root.left(reason); }
+        clicked => { root.show-devices(); }
+    }
+    if root.state.signed-in: Button {
+        text: root.labels.sign-out;
+        clicked => { root.sign-out(); }
+    }
+}

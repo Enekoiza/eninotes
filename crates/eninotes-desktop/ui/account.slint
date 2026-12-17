@@ -1,0 +1,266 @@
+import { Tokens } from "tokens.slint";
+import { Labels, SignInState, DeviceRow, DevicesState } from "models.slint";
+import { Button } from "button.slint";
+
+component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <bool> secret;
+    in-out property <string> text;
+    out property <bool> has-focus: input.has-focus;
+    callback edited(string);
+    callback accepted();
+    public function take-focus() {
+        input.focus();
+    }
+    spacing: 4px;
+    Text {
+        text: root.label;
+        color: Tokens.muted;
+        font-size: 13px;
+    }
+    Rectangle {
+        height: Tokens.control-height;
+        border-radius: Tokens.radius-button;
+        border-width: input.has-focus ? 2px : 1px;
+        border-color: input.has-focus ? Tokens.accent : Tokens.field-border;
+        background: Tokens.field;
+        input := TextInput {
+            x: 14px;
+            width: parent.width - 28px;
+            text <=> root.text;
+            color: Tokens.text;
+            vertical-alignment: center;
+            single-line: true;
+            input-type: root.secret ? InputType.password : InputType.text;
+            accessible-role: text-input;
+            accessible-label: root.label;
+            edited => { root.edited(self.text); }
+            accepted => { root.accepted(); }
+        }
+    }
+}
+
+// The form that signs this PC in to the sync server.
+export component SignInDialog {
+    in property <Labels> labels;
+    in property <SignInState> state;
+    in-out property <string> server-url;
+    in-out property <string> email;
+    in-out property <string> password;
+    in-out property <string> device-name;
+    // Something is on top of the dialog, which takes the keyboard back afterwards.
+    in property <bool> covered;
+    callback edited(int, string);
+    callback accepted();
+    callback cancelled();
+    changed covered => {
+        if !root.covered {
+            url-field.take-focus();
+        }
+    }
+
+    function send() {
+        if root.state.complete && !root.state.waiting {
+            root.accepted();
+        }
+    }
+
+    Rectangle {
+        background: #00000066;
+        TouchArea { }
+    }
+
+    scope := FocusScope {
+        width: 440px;
+        height: card.preferred-height;
+        // Tab goes round the dialog and never to the window under it.
+        function step(back: bool) {
+            if url-field.has-focus {
+                if back { confirm.focus(); } else { email-field.take-focus(); }
+            } else if email-field.has-focus {
+                if back { url-field.take-focus(); } else { password-field.take-focus(); }
+            } else if password-field.has-focus {
+                if back { email-field.take-focus(); } else { device-field.take-focus(); }
+            } else if device-field.has-focus {
+                if back { password-field.take-focus(); } else { cancel.focus(); }
+            } else if cancel.focused {
+                if back { device-field.take-focus(); } else { confirm.focus(); }
+            } else if confirm.focused {
+                if back { cancel.focus(); } else { url-field.take-focus(); }
+            } else {
+                url-field.take-focus();
+            }
+        }
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                self.step(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
+            if event.text == Key.Escape {
+                if !root.state.waiting {
+                    root.cancelled();
+                }
+                return accept;
+            }
+            reject
+        }
+        init => { url-field.take-focus(); }
+
+        card := Rectangle {
+            background: Tokens.surface;
+            border-radius: Tokens.radius-panel;
+            VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                url-field := Field {
+                    label: root.labels.server-url;
+                    text <=> root.server-url;
+                    edited(text) => { root.edited(0, text); }
+                    accepted => { root.send(); }
+                }
+                email-field := Field {
+                    label: root.labels.email;
+                    text <=> root.email;
+                    edited(text) => { root.edited(1, text); }
+                    accepted => { root.send(); }
+                }
+                password-field := Field {
+                    label: root.labels.password;
+                    secret: true;
+                    text <=> root.password;
+                    edited(text) => { root.edited(2, text); }
+                    accepted => { root.send(); }
+                }
+                device-field := Field {
+                    label: root.labels.device-name;
+                    text <=> root.device-name;
+                    edited(text) => { root.edited(3, text); }
+                    accepted => { root.send(); }
+                }
+                if root.state.error != "": Text {
+                    text: root.state.error;
+                    color: Tokens.danger;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: end;
+                    cancel := Button {
+                        text: root.labels.cancel;
+                        active: !root.state.waiting;
+                        clicked => { root.cancelled(); }
+                    }
+                    confirm := Button {
+                        text: root.state.waiting ? root.labels.signing-in : root.labels.sign-in-button;
+                        fill: Tokens.accent;
+                        ink: Tokens.on-accent;
+                        active: root.state.complete && !root.state.waiting;
+                        clicked => { root.accepted(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The devices of the account.
+export component DevicesDialog {
+    in property <Labels> labels;
+    in property <DevicesState> state;
+    in property <[DeviceRow]> rows;
+    // Something is on top of the dialog, which takes the keyboard back afterwards.
+    in property <bool> covered;
+    callback revoke(int);
+    callback closed();
+    // The button the keyboard is on: one of the revocable devices, or the last, Close.
+    property <int> current: root.state.revocable;
+    changed covered => {
+        if !root.covered {
+            scope.take-focus();
+        }
+    }
+
+    Rectangle {
+        background: #00000066;
+        TouchArea { }
+    }
+
+    scope := FocusScope {
+        width: 520px;
+        height: card.preferred-height;
+        public function take-focus() {
+            root.current = root.state.revocable;
+            close.focus();
+        }
+        // Tab goes round the dialog and never to the window under it.
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                root.current = Math.mod(
+                    root.current + (event.text == Key.Backtab || event.modifiers.shift ? -1 : 1),
+                    root.state.revocable + 1);
+                if root.current == root.state.revocable {
+                    close.focus();
+                }
+                return accept;
+            }
+            if event.text == Key.Escape {
+                root.closed();
+                return accept;
+            }
+            reject
+        }
+        init => { self.take-focus(); }
+
+        card := Rectangle {
+            background: Tokens.surface;
+            border-radius: Tokens.radius-panel;
+            VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                Text {
+                    text: root.labels.devices;
+                    color: Tokens.text;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+                if root.state.loading: Text {
+                    text: root.labels.devices-loading;
+                    color: Tokens.muted;
+                }
+                if root.state.error != "": Text {
+                    text: root.state.error;
+                    color: Tokens.danger;
+                    wrap: word-wrap;
+                }
+                for row[index] in root.rows: HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: row.line;
+                        color: Tokens.text;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                    if row.stop >= 0: Button {
+                        text: root.labels.revoke-device;
+                        active: !root.state.loading;
+                        property <bool> wanted: root.current == row.stop;
+                        changed wanted => {
+                            if self.wanted {
+                                self.focus();
+                            }
+                        }
+                        clicked => { root.revoke(index); }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    close := Button {
+                        text: root.labels.close;
+                        clicked => { root.closed(); }
+                    }
+                }
+            }
+        }
+    }
+}

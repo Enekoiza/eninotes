@@ -48,6 +48,83 @@ export struct PreviewBlock {
     styled: styled-text,
 }
 
+export struct SyncState {
+    shown: bool,
+    signed-in: bool,
+    // The session ran out.
+    expired: bool,
+    problem: bool,
+    can-sync: bool,
+    text: string,
+}
+
+export struct SignInState {
+    open: bool,
+    waiting: bool,
+    complete: bool,
+    error: string,
+}
+
+export struct DeviceRow {
+    line: string,
+    // Its place among the devices that can be revoked, or -1.
+    stop: int,
+}
+
+export struct DevicesState {
+    open: bool,
+    loading: bool,
+    error: string,
+    revocable: int,
+}
+
+export struct UpdateNotice {
+    shown: bool,
+    problem: bool,
+    text: string,
+    // Empty where there is nothing to press.
+    action: string,
+}
+
+export struct McpState {
+    // Whether the sidebar offers the screen at all.
+    offered: bool,
+    open: bool,
+    signed-in: bool,
+    waiting: bool,
+    // The server has answered.
+    loaded: bool,
+    enabled: bool,
+    error: string,
+    enabled-text: string,
+    // A key just generated, shown this once.
+    new-key: string,
+    // This PC does not hold the current key.
+    needs-key: bool,
+    desktop-config: string,
+    code-command: string,
+    remote-enabled: bool,
+    remote-text: string,
+    remote-url: string,
+    new-remote-key: string,
+}
+
+export struct McpNotebookRow {
+    name: string,
+    read: bool,
+    write: bool,
+    // Where Claude puts new notes.
+    chosen: bool,
+    read-label: string,
+    write-label: string,
+    default-label: string,
+}
+
+export struct McpToolRow {
+    label: string,
+    on: bool,
+}
+
 // Every text of the window, which the app takes from `strings`.
 export struct Labels {
     window-title: string,
@@ -91,4 +168,54 @@ export struct Labels {
     trash-empty: string,
     restore: string,
     empty-trash: string,
+    sync-now: string,
+    sign-in: string,
+    sign-out: string,
+    devices: string,
+    server-url: string,
+    email: string,
+    password: string,
+    device-name: string,
+    sign-in-button: string,
+    signing-in: string,
+    devices-loading: string,
+    revoke-device: string,
+    close: string,
+    mcp: string,
+    mcp-heading: string,
+    mcp-sign-in-first: string,
+    mcp-loading: string,
+    mcp-reload: string,
+    mcp-off: string,
+    mcp-enable: string,
+    mcp-rotate: string,
+    mcp-disable: string,
+    mcp-key-shown: string,
+    mcp-copy-key: string,
+    mcp-paste-hint: string,
+    mcp-paste-field: string,
+    mcp-paste: string,
+    mcp-rotate-hint: string,
+    mcp-notebooks: string,
+    mcp-read: string,
+    mcp-write: string,
+    mcp-default-notebook: string,
+    mcp-tools: string,
+    mcp-max-kb: string,
+    mcp-per-minute: string,
+    mcp-save: string,
+    mcp-activity: string,
+    mcp-no-activity: string,
+    mcp-connect: string,
+    mcp-copy-desktop: string,
+    mcp-copy-code: string,
+    mcp-remote: string,
+    mcp-remote-off: string,
+    mcp-remote-enable: string,
+    mcp-remote-rotate: string,
+    mcp-remote-rotate-hint: string,
+    mcp-remote-revoke: string,
+    mcp-remote-key-shown: string,
+    mcp-copy-remote-key: string,
+    mcp-copy-remote-url: string,
 }

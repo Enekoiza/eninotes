@@ -7,11 +7,15 @@ import { CaptureDialog } from "capture.slint";
 import { Button } from "button.slint";
 import { Results } from "results.slint";
 import { TrashView } from "trash.slint";
-import { NotebookRow, CardRow, Labels, PreviewBlock, HitRow, TrashRow } from "models.slint";
+import { SyncBar } from "sync-bar.slint";
+import { McpView } from "mcp.slint";
+import { UpdateBar } from "update-bar.slint";
+import { SignInDialog, DevicesDialog } from "account.slint";
+import { NotebookRow, CardRow, Labels, PreviewBlock, HitRow, TrashRow, SyncState, SignInState, DeviceRow, DevicesState, UpdateNotice, McpState, McpNotebookRow, McpToolRow } from "models.slint";
 
 import { Drag } from "drag.slint";
 
-export { NotebookRow, CardRow, Labels, HitRow, TrashRow, Drag, Tokens }
+export { NotebookRow, CardRow, Labels, HitRow, TrashRow, SyncState, SignInState, DeviceRow, DevicesState, UpdateNotice, McpState, McpNotebookRow, McpToolRow, Drag, Tokens }
 
 export component MainWindow inherits Window {
     title: labels.window-title;
@@ -44,6 +48,22 @@ export component MainWindow inherits Window {
     in property <int> theme;
     in property <string> notice;
     in property <string> error;
+    in property <SyncState> sync;
+    in property <McpState> mcp;
+    in-out property <string> mcp-pasted;
+    in-out property <string> mcp-max-kb;
+    in-out property <string> mcp-per-minute;
+    in property <[McpNotebookRow]> mcp-notebooks;
+    in property <[McpToolRow]> mcp-tools;
+    in property <[string]> mcp-activity;
+    in property <UpdateNotice> update;
+    in property <SignInState> signin;
+    in property <DevicesState> devices;
+    in property <[DeviceRow]> device-rows;
+    in-out property <string> signin-url;
+    in-out property <string> signin-email;
+    in-out property <string> signin-password;
+    in-out property <string> signin-device;
     in property <[NotebookRow]> move-targets;
     in property <bool> dialog-open;
     in property <bool> dialog-naming;
@@ -58,13 +78,34 @@ export component MainWindow inherits Window {
     in property <bool> capture-full;
     in property <bool> capture-highlight;
     // Something on top of the window has the keyboard.
-    property <bool> modal-open: root.dialog-open || root.capture-open;
+    property <bool> modal-open: root.dialog-open || root.capture-open || root.signin.open || root.devices.open;
     in-out property <string> query;
     in-out property <int> focused-card;
     in-out property <int> focused-notebook;
     in-out property <string> note-title;
     in-out property <string> note-body;
 
+    callback signin-edited(int, string);
+    callback revoke-device(int);
+    callback install-update();
+    callback show-mcp();
+    callback mcp-reload();
+    callback mcp-new-key();
+    callback mcp-ask-disable();
+    callback mcp-paste-edited(string);
+    callback mcp-paste();
+    callback mcp-access(int, bool, bool);
+    callback mcp-default-chosen(int);
+    callback mcp-tool(int, bool);
+    callback mcp-max-kb-edited(string);
+    callback mcp-per-minute-edited(string);
+    callback mcp-save();
+    callback mcp-new-remote-key();
+    callback mcp-ask-revoke-remote();
+    callback sync-now();
+    callback sign-in();
+    callback sign-out();
+    callback show-devices();
     callback select-notebook(int);
     callback new-notebook();
     callback export-notebook(string);
@@ -154,6 +195,8 @@ export component MainWindow inherits Window {
                 undo => { root.undo-move(); }
                 select(index) => { root.select-notebook(index); }
                 show-trash => { root.show-trash(); }
+                mcp-offered: root.mcp.offered;
+                show-mcp => { root.show-mcp(); }
                 new-notebook => { root.new-notebook(); }
                 rename(id) => { root.rename-notebook(id); }
                 delete(id) => { root.delete-notebook(id); }
@@ -179,7 +222,33 @@ export component MainWindow inherits Window {
                 reorder(id, gap) => { root.reorder-card(id, gap); }
                 new-note => { root.new-note(); }
                 query-edited(text) => { root.query-edited(text); }
-                away: root.searching || root.trash-open;
+                away: root.searching || root.mcp.open || root.trash-open;
+                if root.mcp.open: McpView {
+                    width: 100%;
+                    height: 100%;
+                    labels: root.labels;
+                    state: root.mcp;
+                    pasted <=> root.mcp-pasted;
+                    blocked: root.modal-open;
+                    reload => { root.mcp-reload(); }
+                    new-key => { root.mcp-new-key(); }
+                    ask-disable => { root.mcp-ask-disable(); }
+                    paste-edited(text) => { root.mcp-paste-edited(text); }
+                    paste => { root.mcp-paste(); }
+                    max-kb <=> root.mcp-max-kb;
+                    per-minute <=> root.mcp-per-minute;
+                    notebooks: root.mcp-notebooks;
+                    tools: root.mcp-tools;
+                    activity: root.mcp-activity;
+                    access(index, read, write) => { root.mcp-access(index, read, write); }
+                    default-chosen(index) => { root.mcp-default-chosen(index); }
+                    tool(index, on) => { root.mcp-tool(index, on); }
+                    max-kb-edited(text) => { root.mcp-max-kb-edited(text); }
+                    per-minute-edited(text) => { root.mcp-per-minute-edited(text); }
+                    save => { root.mcp-save(); }
+                    new-remote-key => { root.mcp-new-remote-key(); }
+                    ask-revoke-remote => { root.mcp-ask-revoke-remote(); }
+                }
                 if root.trash-open: TrashView {
                     width: 100%;
                     height: 100%;
@@ -217,6 +286,19 @@ export component MainWindow inherits Window {
                 show-preview(on) => { root.show-preview(on); }
             }
         }
+        if root.update.shown: UpdateBar {
+            notice: root.update;
+            install => { root.install-update(); }
+        }
+        if root.sync.shown: SyncBar {
+            labels: root.labels;
+            state: root.sync;
+            blocked: root.modal-open;
+            sync-now => { root.sync-now(); }
+            sign-in => { root.sign-in(); }
+            sign-out => { root.sign-out(); }
+            show-devices => { root.show-devices(); }
+        }
     }
 
     if root.dialog-open: ModalDialog {
@@ -232,6 +314,32 @@ export component MainWindow inherits Window {
         edited(text) => { root.dialog-edited(text); }
         accepted => { root.dialog-accept-pressed(); }
         cancelled => { root.dialog-cancelled(); }
+    }
+
+    if root.signin.open: SignInDialog {
+        width: 100%;
+        height: 100%;
+        labels: root.labels;
+        state: root.signin;
+        server-url <=> root.signin-url;
+        email <=> root.signin-email;
+        password <=> root.signin-password;
+        device-name <=> root.signin-device;
+        covered: root.capture-open;
+        edited(field, text) => { root.signin-edited(field, text); }
+        accepted => { root.dialog-accept-pressed(); }
+        cancelled => { root.dialog-cancelled(); }
+    }
+
+    if root.devices.open: DevicesDialog {
+        width: 100%;
+        height: 100%;
+        labels: root.labels;
+        state: root.devices;
+        rows: root.device-rows;
+        covered: root.capture-open;
+        revoke(index) => { root.revoke-device(index); }
+        closed => { root.dialog-cancelled(); }
     }
 
     if root.capture-open: CaptureDialog {
