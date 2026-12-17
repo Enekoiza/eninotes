@@ -39,27 +39,27 @@ pub enum Dialog {
 /// What is known of the devices, and the one about to be revoked.
 #[derive(Default)]
 pub struct Devices {
-    list: Vec<DeviceInfo>,
-    error: Option<String>,
-    waiting: bool,
-    revoking: Option<(String, String)>,
+    pub(crate) list: Vec<DeviceInfo>,
+    pub(crate) error: Option<String>,
+    pub(crate) waiting: bool,
+    pub(crate) revoking: Option<(String, String)>,
 }
 
 #[derive(Default)]
 pub struct SignInForm {
-    server_url: String,
-    email: String,
-    password: String,
-    device_name: String,
+    pub(crate) server_url: String,
+    pub(crate) email: String,
+    pub(crate) password: String,
+    pub(crate) device_name: String,
     /// Why the last attempt failed.
-    error: Option<String>,
+    pub(crate) error: Option<String>,
     /// An attempt is going on in the background.
-    waiting: bool,
+    pub(crate) waiting: bool,
     focus: bool,
 }
 
 impl SignInForm {
-    fn complete(&self) -> bool {
+    pub(crate) fn complete(&self) -> bool {
         [
             &self.server_url,
             &self.email,
@@ -121,35 +121,6 @@ pub fn show(app: &mut App, ctx: &Context) {
     let Some(mut dialog) = app.dialog.take() else {
         return;
     };
-    if let Dialog::SignIn(form) = &mut dialog
-        && form.waiting
-    {
-        match app.poll_sign_in() {
-            Some(Ok(())) => {
-                // Signed in: the dialog is done.
-                ctx.request_repaint();
-                return;
-            }
-            Some(Err(error)) => {
-                form.waiting = false;
-                form.error = Some(sign_in_message(error));
-            }
-            None => {}
-        }
-    }
-    if let Dialog::Devices(devices) = &mut dialog
-        && devices.waiting
-        && let Some(answer) = app.sync.as_mut().and_then(|sync| sync.poll_devices())
-    {
-        devices.waiting = false;
-        match answer {
-            Ok(list) => {
-                devices.list = list;
-                devices.error = None;
-            }
-            Err(error) => devices.error = Some(devices_message(error)),
-        }
-    }
     let waiting = matches!(&dialog, Dialog::SignIn(form) if form.waiting);
     let modal = Modal::new(Id::unique("dialog")).show(ctx, |ui| match &mut dialog {
         Dialog::Name { name, focus, .. } => name_field(ui, name, focus),
@@ -189,31 +160,8 @@ pub fn show(app: &mut App, ctx: &Context) {
         Answer::Waiting => app.dialog = Some(dialog),
         Answer::Cancelled => {}
         Answer::Confirmed => match dialog {
-            Dialog::SignIn(mut form) => {
-                let request = SignIn {
-                    server_url: form.server_url.clone(),
-                    email: form.email.clone(),
-                    password: form.password.clone(),
-                    device_name: form.device_name.clone(),
-                };
-                match app.sign_in(&request) {
-                    Ok(()) => {
-                        form.waiting = true;
-                        form.error = None;
-                    }
-                    Err(error) => form.error = Some(sign_in_message(error)),
-                }
-                app.dialog = Some(Dialog::SignIn(form));
-            }
-            Dialog::Devices(mut devices) => {
-                if let Some((id, _)) = devices.revoking.take() {
-                    if let Some(sync) = app.sync.as_mut() {
-                        sync.devices(DeviceRequest::Revoke(id));
-                        devices.waiting = true;
-                    }
-                    app.dialog = Some(Dialog::Devices(devices));
-                }
-            }
+            Dialog::SignIn(form) => submit_sign_in(app, form),
+            Dialog::Devices(devices) => revoke_asked(app, devices),
             Dialog::Name { id: None, name, .. } => app.create_notebook(&name),
             Dialog::Name {
                 id: Some(id), name, ..
@@ -228,6 +176,94 @@ pub fn show(app: &mut App, ctx: &Context) {
             }
         },
     }
+}
+
+/// Takes in what the sync answered to the open dialog, if anything.
+pub(crate) fn poll(app: &mut App) {
+    match app.dialog.as_ref() {
+        Some(Dialog::SignIn(form)) if form.waiting => {
+            let Some(outcome) = app.poll_sign_in() else {
+                return;
+            };
+            match (outcome, app.dialog.as_mut()) {
+                (Err(error), Some(Dialog::SignIn(form))) => {
+                    form.waiting = false;
+                    form.error = Some(sign_in_message(error));
+                }
+                // Signed in: the dialog is done.
+                _ => app.dialog = None,
+            }
+        }
+        Some(Dialog::Devices(devices)) if devices.waiting => {
+            let Some(answer) = app.sync.as_mut().and_then(|sync| sync.poll_devices()) else {
+                return;
+            };
+            if let Some(Dialog::Devices(devices)) = app.dialog.as_mut() {
+                devices.waiting = false;
+                match answer {
+                    Ok(list) => {
+                        devices.list = list;
+                        devices.error = None;
+                    }
+                    Err(error) => devices.error = Some(devices_message(error)),
+                }
+            }
+        }
+        _ => return,
+    }
+    app.changed();
+}
+
+/// Sends what the form holds; the dialog stays until there is an answer.
+pub(crate) fn submit_sign_in(app: &mut App, mut form: SignInForm) {
+    let request = SignIn {
+        server_url: form.server_url.clone(),
+        email: form.email.clone(),
+        password: form.password.clone(),
+        device_name: form.device_name.clone(),
+    };
+    match app.sign_in(&request) {
+        Ok(()) => {
+            form.waiting = true;
+            form.error = None;
+        }
+        Err(error) => form.error = Some(sign_in_message(error)),
+    }
+    app.dialog = Some(Dialog::SignIn(form));
+}
+
+/// Revokes the device that was asked about, and goes back to the list.
+pub(crate) fn revoke_asked(app: &mut App, mut devices: Devices) {
+    if let Some((id, _)) = devices.revoking.take() {
+        if let Some(sync) = app.sync.as_mut() {
+            sync.devices(DeviceRequest::Revoke(id));
+            devices.waiting = true;
+        }
+        app.dialog = Some(Dialog::Devices(devices));
+    }
+}
+
+/// A device in one line: its name, when it was last seen and what it is.
+pub(crate) fn device_line(device: &DeviceInfo, zone: &TimeZone) -> String {
+    let seen = Timestamp::from_second(device.last_seen_at)
+        .map(|at| strings::date_time(&at.to_string(), zone))
+        .unwrap_or_default();
+    let mut line = format!("{} · {seen}", device.name);
+    for (applies, mark) in [
+        (device.current, strings::THIS_DEVICE),
+        (device.revoked, strings::DEVICE_REVOKED),
+    ] {
+        if applies {
+            line.push_str(" · ");
+            line.push_str(mark);
+        }
+    }
+    line
+}
+
+/// Whether it can be revoked from here.
+pub(crate) fn revocable(device: &DeviceInfo) -> bool {
+    !device.current && !device.revoked
 }
 
 fn devices_message(error: McpError) -> String {
@@ -261,24 +297,8 @@ fn device_list(ui: &mut Ui, devices: &mut Devices, zone: &TimeZone) -> Answer {
     }
     for device in &devices.list {
         ui.horizontal(|ui| {
-            let seen = Timestamp::from_second(device.last_seen_at)
-                .map(|at| strings::date_time(&at.to_string(), zone))
-                .unwrap_or_default();
-            let mut line = format!("{} · {seen}", device.name);
-            for (applies, mark) in [
-                (device.current, strings::THIS_DEVICE),
-                (device.revoked, strings::DEVICE_REVOKED),
-            ] {
-                if applies {
-                    line.push_str(" · ");
-                    line.push_str(mark);
-                }
-            }
-            ui.label(line);
-            if !device.current
-                && !device.revoked
-                && !devices.waiting
-                && ui.button(strings::REVOKE_DEVICE).clicked()
+            ui.label(device_line(device, zone));
+            if revocable(device) && !devices.waiting && ui.button(strings::REVOKE_DEVICE).clicked()
             {
                 devices.revoking = Some((device.id.clone(), device.name.clone()));
                 ui.ctx().request_repaint();

@@ -2,32 +2,23 @@
 
 use eframe::egui::{Panel, Ui};
 
-use crate::{app::App, strings, update::UpdateState};
+use crate::app::App;
 
 pub fn status_bar(app: &mut App, ui: &mut Ui) {
-    let Some(state) = app.update_state() else {
+    let Some(bar) = app.update_bar() else {
         return;
     };
-    if state == UpdateState::Idle {
-        return;
-    }
     Panel::bottom("update").show(ui, |ui| {
-        ui.horizontal(|ui| match state {
-            UpdateState::Idle => {}
-            UpdateState::Available { version } => {
-                ui.label(strings::update_available(&version));
-                if ui.button(strings::UPDATE_INSTALL).clicked() {
-                    app.install_update();
-                }
+        ui.horizontal(|ui| {
+            if bar.problem {
+                ui.colored_label(ui.visuals().error_fg_color, bar.text);
+            } else {
+                ui.label(bar.text);
             }
-            UpdateState::Installing | UpdateState::ReadyToInstall => {
-                ui.label(strings::UPDATE_INSTALLING);
-            }
-            UpdateState::Failed => {
-                ui.colored_label(ui.visuals().error_fg_color, strings::UPDATE_FAILED);
-                if ui.button(strings::UPDATE_RETRY).clicked() {
-                    app.install_update();
-                }
+            if let Some(action) = bar.action
+                && ui.button(action).clicked()
+            {
+                app.install_update();
             }
         });
     });
