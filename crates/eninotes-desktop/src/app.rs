@@ -7,8 +7,6 @@ use std::{
     time::Duration,
 };
 
-use eframe::egui::{Context, Ui};
-use egui_commonmark::CommonMarkCache;
 use eninotes_core::{
     board::Board,
     note::{Note, excerpt},
@@ -21,18 +19,15 @@ use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use uuid::Uuid;
 
 use crate::{
+    capture::{self, Capture},
+    dialog::{self, Dialog},
+    editor::{self, Editor, Tab},
     hotkey, mcp,
     store::{Error, Result, SearchHit, Store, Trash},
     strings,
     sync::{DeviceRequest, SignIn, SignInError, SyncService},
     theme::Theme,
     transfer,
-    ui::{
-        capture::{self, Capture},
-        dialog::{self, Dialog},
-        editor::{self, Editor, Tab},
-        settings,
-    },
     update::{UpdateService, UpdateState},
     window::{Repaint, Window},
 };
@@ -72,7 +67,6 @@ pub struct App {
     /// Where the notes of the last move were, for Ctrl+Z (FR-RO-06).
     undo: Option<Vec<(Uuid, Position)>>,
     pub(crate) time_zone: TimeZone,
-    pub(crate) markdown: CommonMarkCache,
     /// Card excerpts, worked out when a card is first drawn.
     excerpts: HashMap<Uuid, String>,
     /// Goes up whenever saved notes or what the store holds are read in again,
@@ -166,7 +160,6 @@ impl App {
             tab: Tab::default(),
             undo: None,
             time_zone: TimeZone::system(),
-            markdown: CommonMarkCache::default(),
             excerpts: HashMap::new(),
             revision: 0,
             error: None,
@@ -389,7 +382,7 @@ impl App {
         }
     }
 
-    /// What eframe runs before every frame, and alone while minimised:
+    /// What runs on every tick, and alone while minimised:
     /// due saves, the capture hotkey and the close guard.
     pub fn tick(&mut self, window: &dyn Window) {
         editor::autosave(self, window);
@@ -535,14 +528,6 @@ impl App {
         let saved = self.report(saved).is_some();
         self.reload();
         saved
-    }
-
-    pub fn show(&mut self, ui: &mut Ui) {
-        let theme = settings::preference(self.theme);
-        if ui.ctx().options(|o| o.theme_preference) != theme {
-            ui.ctx().set_theme(theme);
-        }
-        crate::ui::show(self, ui);
     }
 
     /// Tells a view that something it shows changed outside its callbacks.
@@ -988,20 +973,5 @@ impl App {
             .entry(note.id)
             .or_insert_with(|| excerpt(&note.body, EXCERPT_LINES));
         (note, excerpt)
-    }
-}
-
-impl eframe::App for App {
-    // Runs even while the window is minimised, so nothing waits to be saved.
-    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        self.tick(ctx);
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.close();
-    }
-
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.show(ui);
     }
 }

@@ -4,9 +4,12 @@ mod common;
 
 use std::fs;
 
-use common::{TestStore, sql, ui::start};
-use egui_kittest::kittest::Queryable;
-use eninotes_desktop::{logging, strings};
+use common::{
+    TestStore,
+    shell::{card, shell_on},
+    sql,
+};
+use eninotes_desktop::logging;
 
 #[test]
 fn a_failure_is_logged_without_the_note() {
@@ -21,11 +24,10 @@ fn a_failure_is_logged_without_the_note() {
             "CREATE TRIGGER broken BEFORE UPDATE ON notes
              BEGIN SELECT RAISE(ABORT, 'disco roto'); END",
         );
-        let mut ui = start(test);
-        ui.get_by_label("TITULO-PRIVADO").click_secondary();
-        ui.run();
-        ui.get_by_label(strings::PIN).click();
-        ui.run();
+        let (shell, _dir) = shell_on(test);
+        shell
+            .window()
+            .invoke_pin_card(card(&shell, "TITULO-PRIVADO").id, true);
     });
 
     let log: String = fs::read_dir(folder.path())

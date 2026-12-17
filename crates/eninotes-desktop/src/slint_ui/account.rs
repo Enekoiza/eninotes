@@ -5,7 +5,7 @@ use std::rc::Rc;
 use jiff::tz::TimeZone;
 
 use super::{DeviceRow, DevicesState, MainWindow, SignInState, View, rows_if_changed};
-use crate::ui::dialog::{Dialog, device_line, revocable};
+use crate::dialog::{Dialog, device_line, revocable};
 
 pub(super) fn render(window: &MainWindow, dialog: Option<&Dialog>, zone: &TimeZone) {
     render_devices(window, dialog, zone);

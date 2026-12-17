@@ -2,10 +2,9 @@ mod common;
 
 use std::fs;
 
-use common::{TestStore, sql, ui::start};
-use egui_kittest::kittest::Queryable;
+use common::{TestStore, sql};
 use eninotes_core::note::MAX_BODY_BYTES;
-use eninotes_desktop::{strings, transfer};
+use eninotes_desktop::transfer;
 
 fn read(path: std::path::PathBuf) -> String {
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"))
@@ -100,23 +99,6 @@ fn reports_skipped_files() {
 
     assert_eq!(report.imported, 1);
     assert_eq!(report.skipped, ["enorme.md", "latin1.md"]);
-}
-
-#[test]
-fn export_all_from_the_sidebar() {
-    let test = TestStore::new();
-    test.note(test.inbox(), "Uno", "uno");
-    let out = tempfile::tempdir().unwrap();
-    let chosen = out.path().to_path_buf();
-    let mut ui = start(test);
-    ui.state_mut()
-        .set_folder_picker(Box::new(move || Some(chosen.clone())));
-
-    ui.get_by_label(strings::EXPORT_ALL).click();
-    ui.run();
-
-    assert_eq!(read(out.path().join("Entrada/Uno.md")), "uno");
-    ui.get_by_label(&strings::exported(1));
 }
 
 #[test]

@@ -3,9 +3,12 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
-use common::shell::{
-    card, card_titles, centre, click, element, long_sidebar, notebook, notebook_names, press,
-    select, shell,
+use common::{
+    TestStore,
+    shell::{
+        card, card_titles, centre, click, element, long_sidebar, notebook, notebook_names, press,
+        select, shell, shell_on,
+    },
 };
 use eninotes_desktop::strings;
 use slint::{
@@ -250,4 +253,110 @@ fn a_cancelled_dialog_gives_the_keyboard_back_to_new_notebook() {
     assert!(!shell.window().get_dialog_open());
     press(&shell, &[], Key::Return);
     assert!(shell.window().get_dialog_open());
+}
+
+/// The titles after `act`, with a card moved first so that there is something to undo.
+fn undo_after(
+    act: impl FnOnce(&eninotes_desktop::slint_ui::SlintApp),
+) -> (Vec<String>, Vec<String>) {
+    let (shell, _dir) = shell();
+    select(&shell, "Primera");
+    press(&shell, &[Key::Alt], Key::DownArrow);
+    assert_eq!(card_titles(&shell), ["Segunda", "Primera", "Tercera"]);
+    act(&shell);
+    select(&shell, "Tercera");
+    let before = card_titles(&shell);
+    press(&shell, &[Key::Control], "z");
+    (before, card_titles(&shell))
+}
+
+#[test]
+fn ctrl_z_undoes_only_the_last_move() {
+    let (shell, _dir) = shell();
+    select(&shell, "Tercera");
+    press(&shell, &[Key::Alt], Key::UpArrow);
+    press(&shell, &[Key::Alt], Key::UpArrow);
+    assert_eq!(card_titles(&shell), ["Tercera", "Primera", "Segunda"]);
+    press(&shell, &[Key::Control], "z");
+    assert_eq!(card_titles(&shell), ["Primera", "Tercera", "Segunda"]);
+    press(&shell, &[Key::Control], "z");
+    assert_eq!(card_titles(&shell), ["Primera", "Tercera", "Segunda"]);
+}
+
+#[test]
+fn ctrl_z_after_a_new_note_does_nothing() {
+    let (before, after) = undo_after(|shell| shell.window().invoke_new_note());
+    assert_eq!(before[0], strings::UNTITLED);
+    assert_eq!(before, after);
+}
+
+#[test]
+fn ctrl_z_after_a_quick_capture_does_nothing() {
+    let (before, after) = undo_after(|shell| {
+        shell.change(|app| app.capture_signal().store(true, Ordering::SeqCst));
+        shell.tick();
+        press(shell, &[], "idea");
+        press(shell, &[Key::Control], Key::Return);
+    });
+    assert_eq!(before.len(), 4);
+    assert_eq!(before, after);
+}
+
+#[test]
+fn ctrl_z_after_duplicating_does_nothing() {
+    let (before, after) = undo_after(|shell| {
+        shell
+            .window()
+            .invoke_duplicate_card(card(shell, "Segunda").id);
+    });
+    assert_eq!(before.len(), 4);
+    assert_eq!(before, after);
+}
+
+#[test]
+fn ctrl_z_after_deleting_the_notebook_does_nothing() {
+    let test = TestStore::new();
+    let work = test.store.create_notebook("Trabajo").unwrap().id;
+    for title in ["C", "B", "A"] {
+        test.note(work, title, "");
+    }
+    let (shell, _dir) = shell_on(test);
+    select(&shell, "Trabajo");
+    select(&shell, "C");
+    press(&shell, &[Key::Alt], Key::UpArrow);
+    assert_eq!(card_titles(&shell), ["A", "C", "B"]);
+    shell
+        .window()
+        .invoke_delete_notebook(work.to_string().into());
+    shell.window().invoke_dialog_accept_pressed();
+    assert!(notebook(&shell, "Trabajo").is_none());
+
+    select(&shell, "Entrada");
+    press(&shell, &[Key::Control], "z");
+
+    let mut found = Vec::new();
+    shell.change(|app| {
+        app.store().restore_notebook(work).unwrap();
+        found = app.store().notes(work).unwrap();
+    });
+    let titles: Vec<_> = found.iter().map(|note| note.title.as_str()).collect();
+    assert_eq!(titles, ["A", "C", "B"]);
+}
+
+#[test]
+fn a_card_can_be_moved_to_another_notebook_from_the_keyboard() {
+    let (shell, _dir) = shell();
+    select(&shell, "Segunda");
+    press(&shell, &[], Key::Menu);
+    element(&shell, strings::MOVE_TO);
+    // Pin, Duplicate and Delete come first; the fourth entry opens the notebooks.
+    for _ in 0..4 {
+        press(&shell, &[], Key::DownArrow);
+    }
+    press(&shell, &[], Key::RightArrow);
+    press(&shell, &[], Key::DownArrow);
+    press(&shell, &[], Key::Return);
+
+    assert_eq!(card_titles(&shell), ["Primera", "Tercera"]);
+    assert_eq!(notebook(&shell, "Casa").unwrap().count, 1);
 }

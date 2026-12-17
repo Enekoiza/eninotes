@@ -168,7 +168,7 @@ export component Board {
                 }
 
                 // Scrolls while a drag is held near the top or bottom edge, by the time that
-                // really passed since the last step (at most 100 ms), as egui does.
+                // really passed since the last step (at most 100 ms).
                 property <float> speed: self.has-drag ? Drag.scroll-speed(self.pointer-y, self.height) : 0;
                 property <bool> scrolling: self.speed != 0;
                 property <duration> scrolled-at;

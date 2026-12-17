@@ -9,9 +9,9 @@ use slint::ComponentHandle;
 
 use super::{MainWindow, View};
 use crate::{
+    dialog::{self, Dialog},
     strings,
     sync::McpRequest,
-    ui::dialog::{self, Dialog},
 };
 
 pub(super) fn render(window: &MainWindow, dialog: Option<&Dialog>) {
@@ -102,10 +102,10 @@ pub(super) fn connect(window: &MainWindow, view: &Rc<View>) {
     window.on_dialog_accept_pressed(move || {
         let mut close = false;
         this.change(|app| match app.dialog.take() {
-            Some(Dialog::Name { id, name, focus }) => match (validate_name(&name), id) {
+            Some(Dialog::Name { id, name }) => match (validate_name(&name), id) {
                 (Ok(valid), Some(id)) => app.rename_notebook(id, valid),
                 (Ok(valid), None) => app.create_notebook(valid),
-                (Err(_), _) => app.dialog = Some(Dialog::Name { id, name, focus }),
+                (Err(_), _) => app.dialog = Some(Dialog::Name { id, name }),
             },
             Some(Dialog::DeleteNotebook { id, .. }) => app.delete_notebook(id),
             Some(Dialog::EmptyTrash) => app.empty_trash(),

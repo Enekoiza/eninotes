@@ -15,12 +15,9 @@ use slint::{
 
 use crate::{
     app::App,
+    editor::{Editor, Tab},
     store::SearchHit,
     strings,
-    ui::{
-        self,
-        editor::{Editor, Tab},
-    },
     window::{Repaint, Window},
 };
 
@@ -251,8 +248,8 @@ impl View {
         };
         let before = (app.revision(), app.capture.is_some());
         app.tick(&self.clock);
-        // egui does this while it draws the capture.
-        ui::capture::autosave(&mut app, &self.clock);
+        // The draft is written while the capture is open.
+        crate::capture::autosave(&mut app, &self.clock);
         // The capture opens and blinks without the board changing.
         let lit = app
             .capture

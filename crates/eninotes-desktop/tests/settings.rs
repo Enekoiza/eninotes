@@ -1,35 +1,26 @@
 mod common;
 
-use common::{
-    TestStore,
-    ui::{UiTest, start},
-};
-use eframe::egui::ThemePreference;
-use egui_kittest::kittest::Queryable;
-use eninotes_desktop::strings;
+use common::{TestStore, shell::shell_on};
+use eninotes_desktop::{app::App, slint_ui::SlintApp};
 
-fn preference(ui: &UiTest) -> ThemePreference {
-    ui.ctx.options(|o| o.theme_preference)
-}
+const DARK: i32 = 2;
 
 #[test]
 fn theme_persists() {
-    let mut ui = start(TestStore::new());
-    assert_eq!(preference(&ui), ThemePreference::System);
+    let test = TestStore::new();
+    let clock = test.clock.clone();
+    let (shell, dir) = shell_on(test);
+    assert_ne!(shell.window().get_theme(), DARK);
 
-    ui.get_by_label_contains(strings::THEME).click();
-    ui.run();
-    ui.get_by_label(strings::THEME_DARK).click();
-    ui.run();
-    assert_eq!(preference(&ui), ThemePreference::Dark);
+    shell.window().invoke_choose_theme(DARK);
+    assert_eq!(shell.window().get_theme(), DARK);
 
     // Close the app and start it again on the same folder.
-    let UiTest {
-        harness,
-        clock,
-        dir,
-    } = ui;
-    drop(harness);
-    let ui = start(TestStore::at(dir, clock));
-    assert_eq!(preference(&ui), ThemePreference::Dark);
+    drop(shell);
+    // The platform of the testing backend can be set once per process.
+    let TestStore {
+        store, dir: _dir, ..
+    } = TestStore::at(dir, clock);
+    let shell = SlintApp::new(App::new(store).expect("load the store")).expect("the window");
+    assert_eq!(shell.window().get_theme(), DARK);
 }

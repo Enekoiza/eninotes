@@ -8,10 +8,10 @@ use slint::SharedString;
 use super::{MainWindow, McpNotebookRow, McpState, McpToolRow, View, rows_if_changed};
 use crate::{
     app::App,
+    dialog::Dialog,
     mcp::{Draft, code_command, connector_url, desktop_config},
     strings,
     sync::McpRequest,
-    ui::dialog::Dialog,
 };
 
 pub(super) fn state(app: &App) -> McpState {

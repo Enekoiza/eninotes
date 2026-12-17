@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use super::{MainWindow, TrashRow, View, rows_if_changed, sidebar::with_id};
-use crate::{app::App, store::Trash, strings, ui::dialog::Dialog};
+use crate::{app::App, dialog::Dialog, store::Trash, strings};
 
 pub(super) fn render(window: &MainWindow, app: &App) {
     window.set_trash_open(app.trash.is_some());

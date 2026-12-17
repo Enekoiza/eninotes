@@ -4,7 +4,6 @@
 pub mod mcp_fake;
 pub mod shell;
 pub mod sync_fake;
-pub mod ui;
 pub mod update_fake;
 
 use std::{

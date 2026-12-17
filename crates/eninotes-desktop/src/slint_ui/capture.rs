@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::{MainWindow, View};
 use crate::{
-    ui::capture::{self, Capture},
+    capture::{self, Capture},
     window::Window,
 };
 

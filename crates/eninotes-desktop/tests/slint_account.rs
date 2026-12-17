@@ -4,7 +4,7 @@ mod common;
 
 use common::{
     TestStore,
-    shell::{activate, element, shell_with, shown, type_into},
+    shell::{activate, element, retype, shell_with, shown, type_into},
     sync_fake::{Fake, two_devices},
 };
 use eninotes_desktop::{
@@ -73,6 +73,14 @@ fn a_refused_sign_in_says_why_and_keeps_the_dialog() {
             || SignInError::Failed(Failure::Store),
             strings::sign_in_failed(Failure::Store),
         ),
+        (
+            || SignInError::Failed(Failure::Credentials),
+            strings::sign_in_failed(Failure::Credentials),
+        ),
+        (
+            || SignInError::Replaced,
+            strings::SIGN_IN_REPLACED.to_owned(),
+        ),
     ] {
         fake.with(|s| s.sign_in_error = Some(error));
         activate(&shell, strings::SIGN_IN_BUTTON);
@@ -96,6 +104,51 @@ fn the_dialog_cannot_send_twice() {
     assert!(!enabled(&shell, strings::CANCEL));
     activate(&shell, strings::SIGNING_IN);
     assert_eq!(fake.with(|s| s.sign_ins.len()), 1);
+}
+
+#[test]
+fn a_held_sign_in_finishes_once_it_is_answered() {
+    let fake = Fake::default();
+    fake.with(|s| s.hold = true);
+    let (shell, _dir) = with_sync(&fake);
+    activate(&shell, strings::SIGN_IN);
+    fill_in(&shell);
+    activate(&shell, strings::SIGN_IN_BUTTON);
+    shell.tick();
+    assert!(shown(&shell, strings::SIGNING_IN));
+
+    fake.with(|s| s.hold = false);
+    shell.tick();
+
+    assert!(!shown(&shell, strings::SIGNING_IN));
+    assert!(shown(&shell, strings::SYNC_NOW));
+}
+
+#[test]
+fn an_http_address_is_refused_before_contacting_the_server() {
+    let fake = Fake::default();
+    let (shell, _dir) = with_sync(&fake);
+    activate(&shell, strings::SIGN_IN);
+    fill_in(&shell);
+    type_into(&shell, strings::SERVER_URL, "x");
+    retype(&shell, strings::SERVER_URL, "http://notas.example.com");
+    activate(&shell, strings::SIGN_IN_BUTTON);
+    shell.tick();
+
+    assert!(shown(&shell, strings::SIGN_IN_INSECURE));
+    assert!(fake.with(|s| s.sign_ins.is_empty()));
+}
+
+#[test]
+fn failures_read_in_spanish() {
+    assert_eq!(
+        strings::sync_error(Failure::Rejected(409)),
+        "Error de sincronización: el servidor ha rechazado la petición (código 409)"
+    );
+    assert_eq!(
+        strings::sign_in_failed(Failure::Store),
+        "No se ha podido iniciar sesión: no se han podido leer o guardar las notas en este equipo"
+    );
 }
 
 #[test]
