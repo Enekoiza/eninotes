@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use super::{MainWindow, SyncState, View};
-use crate::{app::App, ui::dialog::Dialog};
+use crate::{app::App, dialog::Dialog};
 
 pub(super) fn state(app: &App) -> SyncState {
     let Some(bar) = app.sync_bar() else {

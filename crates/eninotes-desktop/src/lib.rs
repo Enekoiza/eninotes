@@ -1,5 +1,8 @@
 pub mod app;
+pub mod capture;
+pub mod dialog;
 pub mod drop_target;
+pub mod editor;
 mod hotkey;
 pub mod logging;
 mod mcp;
@@ -10,6 +13,5 @@ pub mod strings;
 pub mod sync;
 pub mod theme;
 pub mod transfer;
-mod ui;
 pub mod update;
 pub mod window;

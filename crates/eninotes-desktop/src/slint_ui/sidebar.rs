@@ -6,7 +6,7 @@ use slint::{ModelRc, SharedString, VecModel};
 use uuid::Uuid;
 
 use super::{MainWindow, View};
-use crate::{app::App, strings, ui::dialog::Dialog};
+use crate::{app::App, dialog::Dialog, strings};
 
 pub(super) fn colour_names() -> ModelRc<SharedString> {
     let names: Vec<SharedString> = strings::COLOURS

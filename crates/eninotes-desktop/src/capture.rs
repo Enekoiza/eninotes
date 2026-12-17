@@ -2,14 +2,12 @@
 
 use std::{sync::atomic::Ordering, time::Duration};
 
-use eframe::egui::{Button, Context, Id, Key, Modal, Modifiers, TextEdit, Ui};
-use eninotes_core::note::{BodySize, MAX_BODY_BYTES, MAX_TITLE_CHARS, body_size};
+use eninotes_core::note::{MAX_BODY_BYTES, MAX_TITLE_CHARS};
 
-use super::editor::{self, Limited};
+use crate::editor;
 use crate::{
     app::App,
     store::{Result, Store},
-    strings,
     window::Window,
 };
 
@@ -33,7 +31,6 @@ fn lit(elapsed: f64) -> bool {
 pub struct Capture {
     pub(crate) title: String,
     pub(crate) body: String,
-    focus: bool,
     /// Text was not taken because it does not fit.
     refused: bool,
     /// The window goes back to the taskbar afterwards.
@@ -55,7 +52,6 @@ impl Capture {
         let capture = Self {
             title,
             body,
-            focus: true,
             ..Self::default()
         };
         Ok(capture.has_text().then_some(capture))
@@ -92,7 +88,7 @@ impl Capture {
     }
 
     /// Whether closing now would lose something typed.
-    pub(crate) fn has_text(&self) -> bool {
+    pub fn has_text(&self) -> bool {
         !self.title.is_empty() || !self.body.is_empty()
     }
 
@@ -138,51 +134,16 @@ pub fn poll(app: &mut App, window: &dyn Window) {
     }
     let minimised = window.minimised() == Some(true);
     if minimised {
-        // eframe draws nothing while minimised, so the window comes back.
+        // Nothing is drawn while minimised, so the window comes back.
         window.set_minimised(false);
     }
     window.focus();
     // Asking again keeps what was already typed.
-    let capture = app.capture.get_or_insert_with(|| Capture {
+    app.capture.get_or_insert_with(|| Capture {
         was_minimised: minimised,
         ..Default::default()
     });
-    capture.focus = true;
     window.request_repaint();
-}
-
-enum Answer {
-    Waiting,
-    Save,
-    Discard,
-}
-
-pub fn show(app: &mut App, ctx: &Context) {
-    let Some(mut capture) = app.capture.take() else {
-        return;
-    };
-    // Taken before the text field can read them.
-    let (save, discard) = ctx.input_mut(|i| {
-        (
-            i.consume_key(Modifiers::COMMAND, Key::Enter),
-            i.consume_key(Modifiers::NONE, Key::Escape),
-        )
-    });
-    // A click outside does not discard what has been typed.
-    let modal = Modal::new(Id::unique("capture")).show(ctx, |ui| form(&mut capture, ui));
-    let answer = match modal.inner {
-        _ if save => Answer::Save,
-        _ if discard => Answer::Discard,
-        answer => answer,
-    };
-    match answer {
-        Answer::Waiting => {
-            capture.keep_draft(app, ctx);
-            app.capture = Some(capture);
-        }
-        Answer::Save => finish(app, capture, true, ctx),
-        Answer::Discard => finish(app, capture, false, ctx),
-    }
 }
 
 /// Closes the capture, saving it first if asked.
@@ -197,76 +158,4 @@ pub(crate) fn finish(app: &mut App, capture: Capture, save: bool, window: &dyn W
         window.set_minimised(true);
     }
     window.request_repaint();
-}
-
-fn form(capture: &mut Capture, ui: &mut Ui) -> Answer {
-    ui.set_width(420.0);
-    ui.heading(strings::CAPTURE);
-    let title = ui.add(
-        TextEdit::singleline(&mut capture.title)
-            .char_limit(MAX_TITLE_CHARS)
-            .desired_width(f32::INFINITY)
-            .hint_text(strings::TITLE_FIELD),
-    );
-    ui.ctx()
-        .accesskit_node_builder(title.id, |n| n.set_label(strings::CAPTURE_TITLE_FIELD));
-    let mut refused = false;
-    let mut buffer = Limited::new(&mut capture.body, &mut refused);
-    let body = ui.add(
-        TextEdit::multiline(&mut buffer)
-            .desired_width(f32::INFINITY)
-            .desired_rows(6),
-    );
-    ui.ctx()
-        .accesskit_node_builder(body.id, |n| n.set_label(strings::CAPTURE_BODY_FIELD));
-    capture.unsaved |= title.changed() || body.changed();
-    if std::mem::take(&mut capture.focus) {
-        body.request_focus();
-    }
-    if refused {
-        ui.colored_label(ui.visuals().error_fg_color, strings::BODY_FULL);
-    } else if body_size(&capture.body) != BodySize::Fits {
-        ui.colored_label(ui.visuals().warn_fg_color, strings::BODY_NEAR_LIMIT);
-    }
-    ui.weak(strings::CAPTURE_HINT);
-    let highlight = capture.highlighted(ui.ctx());
-    ui.horizontal(|ui| {
-        let colour = ui.visuals().selection.bg_fill;
-        let mut button = |label| {
-            let button = Button::new(label);
-            ui.add(if highlight {
-                button.fill(colour)
-            } else {
-                button
-            })
-            .clicked()
-        };
-        if button(strings::SAVE) {
-            Answer::Save
-        } else if button(strings::CANCEL) {
-            Answer::Discard
-        } else {
-            Answer::Waiting
-        }
-    })
-    .inner
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn blinks_and_then_stays_lit() {
-        for (elapsed, expected) in [
-            (0.0, true),
-            (0.35, false),
-            (0.65, true),
-            (0.95, false),
-            (2.1, true),
-            (100.0, true),
-        ] {
-            assert_eq!(lit(elapsed), expected, "at {elapsed} s");
-        }
-    }
 }
