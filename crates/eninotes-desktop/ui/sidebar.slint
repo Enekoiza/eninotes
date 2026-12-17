@@ -8,6 +8,8 @@ export component Sidebar {
     in property <[NotebookRow]> notebooks;
     in property <[string]> colour-names;
     in property <bool> blocked;
+    in property <bool> mcp-offered;
+    callback show-mcp();
     in-out property <int> focused;
     in property <[string]> theme-names;
     in property <int> theme;
@@ -294,6 +296,10 @@ export component Sidebar {
         }
         VerticalLayout {
             spacing: 8px;
+            if root.mcp-offered: Button {
+                text: root.labels.mcp;
+                clicked => { root.show-mcp(); }
+            }
             Button {
                 text: root.labels.trash;
                 clicked => { root.show-trash(); }

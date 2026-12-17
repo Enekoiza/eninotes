@@ -1,5 +1,5 @@
-//! The dialogs of the app that Slint draws so far: notebook names, deletion,
-//! emptying the trash and closing with unsaved text.
+//! The questions of the app: a notebook's name, or something to confirm. The
+//! sign-in and devices dialogs are in `account`.
 
 use std::rc::Rc;
 
@@ -8,7 +8,11 @@ use eninotes_core::notebook::{MAX_NAME_CHARS, validate_name};
 use slint::ComponentHandle;
 
 use super::{MainWindow, View};
-use crate::{strings, ui::dialog::Dialog};
+use crate::{
+    strings,
+    sync::McpRequest,
+    ui::dialog::{self, Dialog},
+};
 
 pub(super) fn render(window: &MainWindow, dialog: Option<&Dialog>) {
     let (naming, message, accept, name, valid) = match dialog {
@@ -41,6 +45,32 @@ pub(super) fn render(window: &MainWindow, dialog: Option<&Dialog>) {
             false,
             strings::CLOSE_UNSAVED.to_owned(),
             strings::CLOSE_ANYWAY,
+            "",
+            true,
+        ),
+        Some(Dialog::DisableMcp) => (
+            false,
+            strings::MCP_CONFIRM_DISABLE.to_owned(),
+            strings::MCP_DISABLE_CONFIRM,
+            "",
+            true,
+        ),
+        Some(Dialog::RevokeRemoteMcp) => (
+            false,
+            strings::MCP_CONFIRM_REMOTE_REVOKE.to_owned(),
+            strings::MCP_REMOTE_REVOKE_CONFIRM,
+            "",
+            true,
+        ),
+        Some(Dialog::Devices(devices)) if devices.revoking.is_some() => (
+            false,
+            devices
+                .revoking
+                .as_ref()
+                .map_or_else(String::new, |(_, name)| {
+                    strings::confirm_revoke_device(name)
+                }),
+            strings::REVOKE_DEVICE_CONFIRM,
             "",
             true,
         ),
@@ -83,6 +113,12 @@ pub(super) fn connect(window: &MainWindow, view: &Rc<View>) {
                 app.close_anyway = true;
                 close = true;
             }
+            Some(Dialog::SignIn(form)) if form.complete() && !form.waiting => {
+                dialog::submit_sign_in(app, form);
+            }
+            Some(Dialog::Devices(devices)) => dialog::revoke_asked(app, devices),
+            Some(Dialog::DisableMcp) => app.mcp_request(McpRequest::Revoke),
+            Some(Dialog::RevokeRemoteMcp) => app.mcp_request(McpRequest::RevokeRemoteKey),
             other => app.dialog = other,
         });
         // Hiding the only window ends the event loop.
@@ -91,5 +127,11 @@ pub(super) fn connect(window: &MainWindow, view: &Rc<View>) {
         }
     });
     let this = view.clone();
-    window.on_dialog_cancelled(move || this.change(|app| app.dialog = None));
+    window.on_dialog_cancelled(move || {
+        this.change(|app| match app.dialog.as_mut() {
+            // Back to the list, not out of it.
+            Some(Dialog::Devices(devices)) if devices.revoking.is_some() => devices.revoking = None,
+            _ => app.dialog = None,
+        });
+    });
 }

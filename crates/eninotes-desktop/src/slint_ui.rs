@@ -9,7 +9,8 @@ use std::{
 
 use eninotes_core::note::MAX_TITLE_CHARS;
 use slint::{
-    ComponentHandle, Model, ModelRc, SharedString, VecModel, winit_030::WinitWindowAccessor,
+    ComponentHandle, Model, ModelRc, SharedString, VecModel,
+    winit_030::{EventResult, WinitWindowAccessor, winit},
 };
 
 use crate::{
@@ -23,15 +24,19 @@ use crate::{
     window::{Repaint, Window},
 };
 
+mod account;
 mod board;
 mod capture;
 mod dialog;
 mod drag;
 mod foot;
 mod markdown;
+mod mcp;
 mod search;
 mod sidebar;
+mod sync;
 mod trash;
+mod update;
 
 use markdown::preview;
 
@@ -44,6 +49,8 @@ const TICK: Duration = Duration::from_millis(100);
 struct SlintWindow {
     started: Instant,
     window: slint::Weak<MainWindow>,
+    /// As the windowing system last said; unknown until it does.
+    focused: Cell<Option<bool>>,
     /// A request to close is being answered.
     closing: Cell<bool>,
     /// The close guard kept the window open.
@@ -63,9 +70,8 @@ impl Window for SlintWindow {
         self.started.elapsed().as_secs_f64()
     }
 
-    /// Slint does not tell the app when the window gets the focus back.
     fn focused(&self) -> Option<bool> {
-        None
+        self.focused.get()
     }
 
     fn close_requested(&self) -> bool {
@@ -120,11 +126,35 @@ pub struct SlintApp {
     view: Rc<View>,
 }
 
+/// What the window shows that can change on a tick without the notes changing.
+#[derive(PartialEq)]
+struct Outside {
+    sync: SyncState,
+    mcp: McpState,
+    update: UpdateNotice,
+    error: Option<String>,
+    notice: Option<String>,
+}
+
+impl Outside {
+    fn of(app: &App) -> Self {
+        Self {
+            sync: sync::state(app),
+            mcp: mcp::state(app),
+            update: update::state(app),
+            error: app.error.clone(),
+            notice: app.notice.clone(),
+        }
+    }
+}
+
 /// What the callbacks hold on to. The window is weak: it owns the callbacks.
 struct View {
     app: RefCell<App>,
     window: slint::Weak<MainWindow>,
     clock: SlintWindow,
+    /// What the window last showed of what changes on its own.
+    outside: RefCell<Option<Outside>>,
     /// The title and body the shown preview was built from.
     preview_of: RefCell<Option<(String, String)>>,
     /// The results the window shows.
@@ -140,9 +170,11 @@ impl SlintApp {
             clock: SlintWindow {
                 started: Instant::now(),
                 window: window.as_weak(),
+                focused: Cell::new(None),
                 closing: Cell::new(false),
                 kept_open: Cell::new(false),
             },
+            outside: RefCell::new(None),
             preview_of: RefCell::new(None),
             hits_shown: RefCell::default(),
         });
@@ -152,6 +184,7 @@ impl SlintApp {
         drag::connect(&window);
         connect(&window, &view);
         capture::connect(&window, &view);
+        watch_focus(&window, &view);
         view.render();
         Ok(Self { window, view })
     }
@@ -161,10 +194,21 @@ impl SlintApp {
     }
 
     /// What other threads (the sync, the hotkey) call when something changed; see the comment.
-    pub fn repaint(&self) -> Repaint {
+    pub fn repaint() -> Repaint {
         // Other threads need not wake the loop: the repeating timer in `run` polls
         // the sync and the hotkey every `TICK`, so what they bring shows within 100 ms.
         Repaint::new(|| {})
+    }
+
+    /// The window got or lost the focus; the next tick acts on it.
+    pub fn focus_changed(&self, focused: bool) {
+        self.view.clock.focused.set(Some(focused));
+    }
+
+    /// Writes and sends what is pending, as `run` does once the window has
+    /// closed. False if the open note could not be written.
+    pub fn close(&self) -> bool {
+        self.view.app.borrow_mut().close()
     }
 
     /// What the app does between frames, then shows what came of it.
@@ -181,7 +225,7 @@ impl SlintApp {
         // On macOS the default menu's Quit (Cmd+Q) ends the process inside the
         // event loop, so neither the close callback nor this line runs there;
         // autosave (at most 1 s) bounds what is lost.
-        if !self.view.app.borrow_mut().close() {
+        if !self.close() {
             tracing::warn!("quit with unsaved changes to the open note; they were not written");
         }
         Ok(())
@@ -218,7 +262,9 @@ impl View {
             .window
             .upgrade()
             .is_some_and(|window| window.get_capture_highlight());
-        let changed = (app.revision(), app.capture.is_some()) != before || lit != shown_lit;
+        let changed = (app.revision(), app.capture.is_some()) != before
+            || lit != shown_lit
+            || self.outside.borrow().as_ref() != Some(&Outside::of(&app));
         drop(app);
         if changed {
             self.render();
@@ -315,10 +361,15 @@ impl View {
         }
         window.set_heading(heading.into());
         dialog::render(&window, app.dialog.as_ref());
+        account::render(&window, app.dialog.as_ref(), &app.time_zone);
         capture::render(&window, app.capture.as_mut(), &self.clock);
         search::render(&window, &app, &mut self.hits_shown.borrow_mut());
         foot::render(&window, &app);
         trash::render(&window, &app);
+        sync::render(&window, &app);
+        mcp::render(&window, &app);
+        update::render(&window, &app);
+        *self.outside.borrow_mut() = Some(Outside::of(&app));
         if window.get_query() != app.query.as_str() {
             window.set_query(app.query.as_str().into());
         }
@@ -370,9 +421,13 @@ fn connect(window: &MainWindow, view: &Rc<View>) {
     board::connect(window, view);
     sidebar::connect(window, view);
     dialog::connect(window, view);
+    account::connect(window, view);
     foot::connect(window, view);
     search::connect(window, view);
     trash::connect(window, view);
+    sync::connect(window, view);
+    mcp::connect(window, view);
+    update::connect(window, view);
     let this = view.clone();
     window.on_open_card(move |index| {
         this.change(|app| {
@@ -422,6 +477,26 @@ fn connect(window: &MainWindow, view: &Rc<View>) {
         }
         this.render();
         slint::CloseRequestResponse::KeepWindowShown
+    });
+}
+
+/// What a winit event says of the focus of the window, if anything.
+fn focus_in(event: &winit::event::WindowEvent) -> Option<bool> {
+    match event {
+        winit::event::WindowEvent::Focused(focused) => Some(*focused),
+        _ => None,
+    }
+}
+
+/// Slint has no callback of its own for the focus of the window, so it comes
+/// from winit. Without that backend, as in the tests, nothing is heard.
+fn watch_focus(window: &MainWindow, view: &Rc<View>) {
+    let this = view.clone();
+    window.window().on_winit_window_event(move |_, event| {
+        if let Some(focused) = focus_in(event) {
+            this.clock.focused.set(Some(focused));
+        }
+        EventResult::Propagate
     });
 }
 
@@ -495,6 +570,74 @@ fn labels() -> Labels {
         trash_hint: strings::TRASH_HINT.into(),
         trash_empty: strings::TRASH_EMPTY.into(),
         restore: strings::RESTORE.into(),
+        server_url: strings::SERVER_URL.into(),
+        email: strings::EMAIL.into(),
+        password: strings::PASSWORD.into(),
+        device_name: strings::DEVICE_NAME.into(),
+        sign_in_button: strings::SIGN_IN_BUTTON.into(),
+        signing_in: strings::SIGNING_IN.into(),
+        devices_loading: strings::DEVICES_LOADING.into(),
+        revoke_device: strings::REVOKE_DEVICE.into(),
+        close: strings::CLOSE.into(),
+        mcp: strings::MCP.into(),
+        mcp_heading: strings::MCP_HEADING.into(),
+        mcp_sign_in_first: strings::MCP_SIGN_IN_FIRST.into(),
+        mcp_loading: strings::MCP_LOADING.into(),
+        mcp_reload: strings::MCP_RELOAD.into(),
+        mcp_off: strings::MCP_OFF.into(),
+        mcp_enable: strings::MCP_ENABLE.into(),
+        mcp_rotate: strings::MCP_ROTATE.into(),
+        mcp_disable: strings::MCP_DISABLE.into(),
+        mcp_key_shown: strings::MCP_KEY_SHOWN.into(),
+        mcp_copy_key: strings::MCP_COPY_KEY.into(),
+        mcp_paste_hint: strings::MCP_PASTE_HINT.into(),
+        mcp_paste_field: strings::MCP_PASTE_FIELD.into(),
+        mcp_paste: strings::MCP_PASTE.into(),
+        mcp_rotate_hint: strings::MCP_ROTATE_HINT.into(),
+        mcp_notebooks: strings::MCP_NOTEBOOKS.into(),
+        mcp_read: strings::MCP_READ.into(),
+        mcp_write: strings::MCP_WRITE.into(),
+        mcp_default_notebook: strings::MCP_DEFAULT_NOTEBOOK.into(),
+        mcp_tools: strings::MCP_TOOLS.into(),
+        mcp_max_kb: strings::MCP_MAX_KB.into(),
+        mcp_per_minute: strings::MCP_PER_MINUTE.into(),
+        mcp_save: strings::MCP_SAVE.into(),
+        mcp_activity: strings::MCP_ACTIVITY.into(),
+        mcp_no_activity: strings::MCP_NO_ACTIVITY.into(),
+        mcp_connect: strings::MCP_CONNECT.into(),
+        mcp_copy_desktop: strings::MCP_COPY_DESKTOP.into(),
+        mcp_copy_code: strings::MCP_COPY_CODE.into(),
+        mcp_remote: strings::MCP_REMOTE.into(),
+        mcp_remote_off: strings::MCP_REMOTE_OFF.into(),
+        mcp_remote_enable: strings::MCP_REMOTE_ENABLE.into(),
+        mcp_remote_rotate: strings::MCP_REMOTE_ROTATE.into(),
+        mcp_remote_rotate_hint: strings::MCP_REMOTE_ROTATE_HINT.into(),
+        mcp_remote_revoke: strings::MCP_REMOTE_REVOKE.into(),
+        mcp_remote_key_shown: strings::MCP_REMOTE_KEY_SHOWN.into(),
+        mcp_copy_remote_key: strings::MCP_COPY_REMOTE_KEY.into(),
+        mcp_copy_remote_url: strings::MCP_COPY_REMOTE_URL.into(),
+        sync_now: strings::SYNC_NOW.into(),
+        sign_in: strings::SIGN_IN.into(),
+        sign_out: strings::SIGN_OUT.into(),
+        devices: strings::DEVICES.into(),
         empty_trash: strings::EMPTY_TRASH.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::event::WindowEvent;
+
+    #[test]
+    fn a_focus_event_says_whether_the_window_has_the_focus() {
+        assert_eq!(focus_in(&WindowEvent::Focused(true)), Some(true));
+        assert_eq!(focus_in(&WindowEvent::Focused(false)), Some(false));
+    }
+
+    #[test]
+    fn other_events_say_nothing_of_the_focus() {
+        assert_eq!(focus_in(&WindowEvent::CloseRequested), None);
+        assert_eq!(focus_in(&WindowEvent::Occluded(true)), None);
     }
 }

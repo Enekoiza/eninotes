@@ -10,7 +10,7 @@ use jiff::tz::TimeZone;
 use super::dialog::Dialog;
 use crate::{
     app::App,
-    mcp::{Draft, Screen, View},
+    mcp::{Draft, Screen, View, code_command, connector_url, desktop_config},
     strings,
     sync::McpRequest,
 };
@@ -179,8 +179,7 @@ fn remote_section(
         if let Some(server_url) = server_url
             && ui.button(strings::MCP_COPY_REMOTE_URL).clicked()
         {
-            ui.ctx()
-                .copy_text(format!("{}/mcp", server_url.trim_end_matches('/')));
+            ui.ctx().copy_text(connector_url(server_url));
         }
         let rotate = ui
             .button(strings::MCP_REMOTE_ROTATE)
@@ -286,18 +285,9 @@ fn connect_section(ui: &mut Ui, server_binary: &Path) {
             ui.ctx().copy_text(desktop_config(&path));
         }
         if ui.button(strings::MCP_COPY_CODE).clicked() {
-            ui.ctx().copy_text(format!(
-                "claude mcp add --scope user eninotes -- \"{path}\""
-            ));
+            ui.ctx().copy_text(code_command(&path));
         }
     });
-}
-
-fn desktop_config(path: &str) -> String {
-    let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
-    format!(
-        "{{\n  \"mcpServers\": {{\n    \"eninotes\": {{\n      \"command\": \"{escaped}\"\n    }}\n  }}\n}}"
-    )
 }
 
 fn activity_section(ui: &mut Ui, view: &View, zone: &TimeZone) {

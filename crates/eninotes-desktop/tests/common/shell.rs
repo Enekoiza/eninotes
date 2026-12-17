@@ -3,8 +3,9 @@
 use eninotes_desktop::{
     app::App,
     slint_ui::{CardRow, NotebookRow, SlintApp},
+    strings,
 };
-use i_slint_backend_testing::ElementHandle;
+use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use jiff::tz::TimeZone;
 use slint::{
     ComponentHandle, LogicalPosition, Model, SharedString,
@@ -187,4 +188,46 @@ pub fn release(shell: &SlintApp, at: LogicalPosition) {
             position: at,
             button: PointerEventButton::Left,
         });
+}
+
+/// Whether an element with this accessible label is on screen.
+pub fn shown(shell: &SlintApp, label: &str) -> bool {
+    ElementHandle::find_by_accessible_label(shell.window(), label)
+        .next()
+        .is_some()
+}
+
+/// Does what pressing the button with this label does.
+pub fn activate(shell: &SlintApp, label: &str) {
+    element(shell, label).invoke_accessible_default_action();
+}
+
+/// Clicks the field with this label and types the text into it.
+pub fn type_into(shell: &SlintApp, label: &str, text: &str) {
+    // The caption over a field has the same label.
+    let field = ElementHandle::find_by_accessible_label(shell.window(), label)
+        .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+        .unwrap_or_else(|| panic!("no field labelled {label}"));
+    click(shell, centre(&field), PointerEventButton::Left);
+    for letter in text.chars() {
+        press(shell, &[], letter.to_string());
+    }
+}
+
+/// Replaces what the field with this label holds.
+pub fn retype(shell: &SlintApp, label: &str, text: &str) {
+    type_into(shell, label, "");
+    press(shell, &[Key::Control], "a");
+    for letter in text.chars() {
+        press(shell, &[], letter.to_string());
+    }
+}
+
+/// What the clipboard holds, pasted over the body of the open note: the only
+/// way the testing backend lets it be read.
+pub fn pasted(shell: &SlintApp) -> String {
+    type_into(shell, strings::BODY_FIELD, "");
+    press(shell, &[Key::Control], "a");
+    press(shell, &[Key::Control], "v");
+    shell.window().get_note_body().to_string()
 }

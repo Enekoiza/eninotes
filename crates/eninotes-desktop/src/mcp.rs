@@ -125,6 +125,25 @@ impl Draft {
     }
 }
 
+/// The configuration for Claude Desktop (FR-MCP-06). It names the server only:
+/// the key stays in the Credential Manager.
+pub(crate) fn desktop_config(path: &str) -> String {
+    let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        "{{\n  \"mcpServers\": {{\n    \"eninotes\": {{\n      \"command\": \"{escaped}\"\n    }}\n  }}\n}}"
+    )
+}
+
+/// The command that adds the server to Claude Code.
+pub(crate) fn code_command(path: &str) -> String {
+    format!("claude mcp add --scope user eninotes -- \"{path}\"")
+}
+
+/// Where the claude.ai connector points.
+pub(crate) fn connector_url(server_url: &str) -> String {
+    format!("{}/mcp", server_url.trim_end_matches('/'))
+}
+
 impl App {
     /// Offers the "Claude integration" screen. `keys` is where `server_binary`,
     /// the MCP server installed with the app, looks for its key.
@@ -279,6 +298,7 @@ impl App {
         if let Some(setup) = &mut self.mcp_setup {
             setup.waiting = false;
         }
+        self.changed();
         match result {
             Ok(reply) => self.mcp_answered(reply),
             Err(error) => {

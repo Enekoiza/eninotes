@@ -15,6 +15,7 @@ use eninotes_core::{
     notebook::Notebook,
     position::Position,
 };
+use eninotes_sync::Status;
 use global_hotkey::GlobalHotKeyManager;
 use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use uuid::Uuid;
@@ -28,7 +29,7 @@ use crate::{
     transfer,
     ui::{
         capture::{self, Capture},
-        dialog::Dialog,
+        dialog::{self, Dialog},
         editor::{self, Editor, Tab},
         settings,
     },
@@ -98,6 +99,25 @@ const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 /// How often the app looks for a newer version.
 const UPDATE_CHECK_EVERY: SignedDuration = SignedDuration::from_hours(24);
+
+/// What the sync bar says, in either window.
+pub(crate) struct SyncBar {
+    pub(crate) signed_in: bool,
+    pub(crate) text: String,
+    /// The text tells of something that went wrong.
+    pub(crate) problem: bool,
+    pub(crate) can_sync: bool,
+    /// The session ran out, so it offers to sign in again.
+    pub(crate) expired: bool,
+}
+
+/// What the update bar says, in either window.
+pub(crate) struct UpdateBar {
+    pub(crate) text: String,
+    /// The button that installs, where there is something to press.
+    pub(crate) action: Option<&'static str>,
+    pub(crate) problem: bool,
+}
 
 struct Updates {
     service: Box<dyn UpdateService>,
@@ -235,6 +255,31 @@ impl App {
         self.updates.as_ref().map(|u| u.service.state())
     }
 
+    /// Absent while there is nothing to tell about.
+    pub(crate) fn update_bar(&self) -> Option<UpdateBar> {
+        let (text, action, problem) = match self.update_state()? {
+            UpdateState::Idle => return None,
+            UpdateState::Available { version } => (
+                strings::update_available(&version),
+                Some(strings::UPDATE_INSTALL),
+                false,
+            ),
+            UpdateState::Installing | UpdateState::ReadyToInstall => {
+                (strings::UPDATE_INSTALLING.to_owned(), None, false)
+            }
+            UpdateState::Failed => (
+                strings::UPDATE_FAILED.to_owned(),
+                Some(strings::UPDATE_RETRY),
+                true,
+            ),
+        };
+        Some(UpdateBar {
+            text,
+            action,
+            problem,
+        })
+    }
+
     /// Downloads the new version, after saving what is open. Nothing is
     /// downloaded if that cannot be saved: the app is about to restart.
     /// `finish_update` saves again right before installing.
@@ -356,6 +401,7 @@ impl App {
         self.guard_close(window);
         self.notice_focus(window);
         self.poll_mcp();
+        dialog::poll(self);
         if self.sync.as_ref().is_some_and(|sync| sync.take_updates()) {
             // What arrived is not a local change: it must not trigger a round.
             self.refresh();
@@ -499,6 +545,11 @@ impl App {
         crate::ui::show(self, ui);
     }
 
+    /// Tells a view that something it shows changed outside its callbacks.
+    pub(crate) fn changed(&mut self) {
+        self.revision += 1;
+    }
+
     /// Keeps an error to show it instead of losing it.
     pub(crate) fn report<T>(&mut self, result: Result<T>) -> Option<T> {
         result
@@ -522,10 +573,26 @@ impl App {
         }
     }
 
-    pub(crate) fn sync_status(&self) -> Option<(eninotes_sync::Status, bool)> {
-        self.sync
-            .as_ref()
-            .map(|sync| (sync.status(), sync.is_signed_in()))
+    /// Absent where there is nothing to sync with.
+    pub(crate) fn sync_bar(&self) -> Option<SyncBar> {
+        let sync = self.sync.as_ref()?;
+        let status = sync.status();
+        let text = match &status {
+            Status::Synced => strings::SYNC_SYNCED.to_owned(),
+            Status::Syncing => sync
+                .downloading()
+                .map_or_else(|| strings::SYNC_SYNCING.to_owned(), strings::downloading),
+            Status::Offline => strings::SYNC_OFFLINE.to_owned(),
+            Status::SignedOut => strings::SYNC_SIGNED_OUT.to_owned(),
+            Status::Error(failure) => strings::sync_error(*failure),
+        };
+        Some(SyncBar {
+            signed_in: sync.is_signed_in(),
+            text,
+            problem: matches!(status, Status::Error(_) | Status::SignedOut),
+            can_sync: !matches!(status, Status::Syncing | Status::SignedOut),
+            expired: status == Status::SignedOut,
+        })
     }
 
     pub(crate) fn sync_now(&self) {

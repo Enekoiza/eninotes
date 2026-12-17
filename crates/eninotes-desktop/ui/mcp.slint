@@ -1,0 +1,440 @@
+import { Tokens } from "tokens.slint";
+import { Labels, McpState, McpNotebookRow, McpToolRow } from "models.slint";
+import { Button } from "button.slint";
+
+// A button that opens a question, and gets the keyboard back after it.
+component AskingButton inherits Button {
+    in property <bool> blocked;
+    property <bool> home;
+    changed blocked => {
+        if !self.blocked && self.home {
+            self.focus();
+        }
+    }
+    got-focus => { self.home = true; }
+    lost-focus(reason) => {
+        if !self.blocked && reason != FocusReason.popup-activation && reason != FocusReason.window-activation {
+            self.home = false;
+        }
+    }
+}
+
+component Note inherits Text {
+    color: Tokens.text;
+    wrap: word-wrap;
+}
+
+component Heading inherits Text {
+    color: Tokens.text;
+    font-size: 17px;
+    font-weight: 700;
+}
+
+// A tick box, or with `round` one choice among several.
+component Check inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    in property <bool> checked;
+    in property <bool> active: true;
+    in property <bool> round;
+    callback toggled();
+    height: 30px;
+    opacity: root.active ? 1 : 0.5;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-label: root.label;
+    accessible-enabled: root.active;
+    accessible-action-default => { if root.active { root.toggled(); } }
+    forward-focus: focus;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Rectangle {
+            width: 20px;
+            height: 20px;
+            y: (parent.height - self.height) / 2;
+            border-radius: root.round ? 10px : 5px;
+            border-width: focus.has-focus ? 3px : 1px;
+            border-color: focus.has-focus ? Tokens.focus-ring : Tokens.field-border;
+            background: root.checked ? Tokens.accent : Tokens.field;
+            if root.checked: Text {
+                text: root.round ? "●" : "✓";
+                color: Tokens.on-accent;
+                font-size: 13px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        if root.text != "": Text {
+            text: root.text;
+            color: Tokens.text;
+            vertical-alignment: center;
+        }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if root.active && (event.text == Key.Return || event.text == " ") {
+                root.toggled();
+                return accept;
+            }
+            reject
+        }
+    }
+    TouchArea { clicked => { if root.active { root.toggled(); } } }
+}
+
+// A number to type, with what it limits.
+component Limit inherits HorizontalLayout {
+    in property <string> label;
+    in property <bool> active;
+    in-out property <string> text;
+    callback edited(string);
+    spacing: 12px;
+    alignment: start;
+    Text {
+        text: root.label;
+        color: Tokens.text;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        width: 90px;
+        height: Tokens.control-height;
+        border-radius: Tokens.radius-button;
+        border-width: input.has-focus ? 2px : 1px;
+        border-color: input.has-focus ? Tokens.accent : Tokens.field-border;
+        background: Tokens.field;
+        input := TextInput {
+            x: 14px;
+            width: parent.width - 28px;
+            text <=> root.text;
+            color: Tokens.text;
+            vertical-alignment: center;
+            single-line: true;
+            enabled: root.active;
+            accessible-role: text-input;
+            accessible-label: root.label;
+            edited => { root.edited(self.text); }
+        }
+    }
+}
+
+// A key just generated, which will not be shown again.
+component ShownOnce inherits VerticalLayout {
+    in property <string> explanation;
+    in property <string> key;
+    in property <string> copy-label;
+    callback copy(string);
+    spacing: 8px;
+    Note { text: root.explanation; }
+    Text {
+        text: root.key;
+        color: Tokens.text;
+        font-family: Tokens.mono;
+        wrap: char-wrap;
+    }
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: root.copy-label;
+            clicked => { root.copy(root.key); }
+        }
+    }
+}
+
+// The "Claude integration" screen, in the place of the board.
+export component McpView {
+    in property <Labels> labels;
+    in property <McpState> state;
+    in-out property <string> pasted;
+    in-out property <string> max-kb;
+    in-out property <string> per-minute;
+    in property <[McpNotebookRow]> notebooks;
+    in property <[McpToolRow]> tools;
+    in property <[string]> activity;
+    in property <bool> blocked;
+    callback reload();
+    callback new-key();
+    callback ask-disable();
+    callback paste-edited(string);
+    callback paste();
+    callback access(int, bool, bool);
+    callback default-chosen(int);
+    callback tool(int, bool);
+    callback max-kb-edited(string);
+    callback per-minute-edited(string);
+    callback save();
+    callback new-remote-key();
+    callback ask-revoke-remote();
+
+    // Slint has no clipboard of its own to call: a field that is never seen copies for it, and is emptied again so no key stays behind.
+    clip := TextInput {
+        width: 0;
+        height: 0;
+        visible: false;
+        single-line: false;
+    }
+    function copy(text: string) {
+        clip.text = text;
+        clip.select-all();
+        clip.copy();
+        clip.text = "";
+    }
+
+    flick := Flickable {
+        width: parent.width;
+        height: parent.height;
+        content-height: max(self.height, content.preferred-height);
+        content := VerticalLayout {
+            width: flick.width;
+            alignment: start;
+            spacing: 16px;
+            Text {
+                text: root.labels.mcp-heading;
+                color: Tokens.text;
+                font-size: 22px;
+                font-weight: 800;
+                wrap: word-wrap;
+            }
+            if !root.state.signed-in: Note { text: root.labels.mcp-sign-in-first; }
+            if root.state.signed-in && root.state.error != "": Text {
+                text: root.state.error;
+                color: Tokens.danger;
+                wrap: word-wrap;
+            }
+            if root.state.signed-in && root.state.waiting: Note { text: root.labels.mcp-loading; }
+            if root.state.signed-in && !root.state.waiting: HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: root.labels.mcp-reload;
+                    clicked => { root.reload(); }
+                }
+            }
+            if root.state.signed-in && root.state.loaded && !root.state.enabled: VerticalLayout {
+                spacing: 8px;
+                Note { text: root.labels.mcp-off; }
+                HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        text: root.labels.mcp-enable;
+                        active: !root.state.waiting;
+                        clicked => { root.new-key(); }
+                    }
+                }
+            }
+            if root.state.signed-in && root.state.loaded && root.state.enabled: VerticalLayout {
+                spacing: 8px;
+                Note { text: root.state.enabled-text; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 12px;
+                    Button {
+                        text: root.labels.mcp-rotate;
+                        active: !root.state.waiting;
+                        clicked => { root.new-key(); }
+                    }
+                    AskingButton {
+                        text: root.labels.mcp-disable;
+                        active: !root.state.waiting;
+                        blocked: root.blocked;
+                        clicked => { root.ask-disable(); }
+                    }
+                }
+                Text {
+                    text: root.labels.mcp-rotate-hint;
+                    color: Tokens.muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                if root.state.new-key != "": ShownOnce {
+                    explanation: root.labels.mcp-key-shown;
+                    key: root.state.new-key;
+                    copy-label: root.labels.mcp-copy-key;
+                    copy(text) => { root.copy(text); }
+                }
+                if root.state.needs-key: VerticalLayout {
+                    spacing: 8px;
+                    Note { text: root.labels.mcp-paste-hint; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Rectangle {
+                            height: Tokens.control-height;
+                            horizontal-stretch: 1;
+                            border-radius: Tokens.radius-button;
+                            border-width: field.has-focus ? 2px : 1px;
+                            border-color: field.has-focus ? Tokens.accent : Tokens.field-border;
+                            background: Tokens.field;
+                            field := TextInput {
+                                x: 14px;
+                                width: parent.width - 28px;
+                                text <=> root.pasted;
+                                color: Tokens.text;
+                                vertical-alignment: center;
+                                single-line: true;
+                                input-type: InputType.password;
+                                accessible-role: text-input;
+                                accessible-label: root.labels.mcp-paste-field;
+                                edited => { root.paste-edited(self.text); }
+                                accepted => { root.paste(); }
+                            }
+                        }
+                        Button {
+                            text: root.labels.mcp-paste;
+                            active: !root.state.waiting;
+                            clicked => { root.paste(); }
+                        }
+                    }
+                }
+            }
+            if root.state.signed-in && root.state.loaded: VerticalLayout {
+                spacing: 8px;
+                Heading { text: root.labels.mcp-notebooks; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: root.labels.mcp-default-notebook;
+                        color: Tokens.muted;
+                        font-size: 13px;
+                        horizontal-alignment: right;
+                        wrap: word-wrap;
+                    }
+                }
+                for row[index] in root.notebooks: HorizontalLayout {
+                    spacing: 16px;
+                    Check {
+                        width: 80px;
+                        text: root.labels.mcp-read;
+                        label: row.read-label;
+                        checked: row.read;
+                        active: !root.state.waiting;
+                        toggled => { root.access(index, !row.read, row.write); }
+                    }
+                    Check {
+                        width: 96px;
+                        text: root.labels.mcp-write;
+                        label: row.write-label;
+                        checked: row.write;
+                        active: !root.state.waiting;
+                        toggled => { root.access(index, row.read, !row.write); }
+                    }
+                    Text {
+                        text: row.name;
+                        color: Tokens.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Check {
+                        width: 20px;
+                        round: true;
+                        label: row.default-label;
+                        checked: row.chosen;
+                        active: !root.state.waiting;
+                        toggled => { root.default-chosen(index); }
+                    }
+                }
+                Heading { text: root.labels.mcp-tools; }
+                for row[index] in root.tools: Check {
+                    text: row.label;
+                    label: row.label;
+                    checked: row.on;
+                    active: !root.state.waiting;
+                    toggled => { root.tool(index, !row.on); }
+                }
+                Limit {
+                    label: root.labels.mcp-max-kb;
+                    text <=> root.max-kb;
+                    active: !root.state.waiting;
+                    edited(text) => { root.max-kb-edited(text); }
+                }
+                Limit {
+                    label: root.labels.mcp-per-minute;
+                    text <=> root.per-minute;
+                    active: !root.state.waiting;
+                    edited(text) => { root.per-minute-edited(text); }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        text: root.labels.mcp-save;
+                        fill: Tokens.accent;
+                        ink: Tokens.on-accent;
+                        active: !root.state.waiting;
+                        clicked => { root.save(); }
+                    }
+                }
+                Heading { text: root.labels.mcp-connect; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 12px;
+                    Button {
+                        text: root.labels.mcp-copy-desktop;
+                        clicked => { root.copy(root.state.desktop-config); }
+                    }
+                    Button {
+                        text: root.labels.mcp-copy-code;
+                        clicked => { root.copy(root.state.code-command); }
+                    }
+                }
+                Heading { text: root.labels.mcp-remote; }
+                if !root.state.remote-enabled: VerticalLayout {
+                    spacing: 8px;
+                    Note { text: root.labels.mcp-remote-off; }
+                    HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: root.labels.mcp-remote-enable;
+                            active: !root.state.waiting;
+                            clicked => { root.new-remote-key(); }
+                        }
+                    }
+                }
+                if root.state.remote-enabled: VerticalLayout {
+                    spacing: 8px;
+                    Note { text: root.state.remote-text; }
+                    // One to a line: the three do not fit side by side.
+                    VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            alignment: start;
+                            Button {
+                                text: root.labels.mcp-copy-remote-url;
+                                clicked => { root.copy(root.state.remote-url); }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 12px;
+                            Button {
+                                text: root.labels.mcp-remote-rotate;
+                                active: !root.state.waiting;
+                                clicked => { root.new-remote-key(); }
+                            }
+                            AskingButton {
+                                text: root.labels.mcp-remote-revoke;
+                                active: !root.state.waiting;
+                                blocked: root.blocked;
+                                clicked => { root.ask-revoke-remote(); }
+                            }
+                        }
+                    }
+                    Text {
+                        text: root.labels.mcp-remote-rotate-hint;
+                        color: Tokens.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    if root.state.new-remote-key != "": ShownOnce {
+                        explanation: root.labels.mcp-remote-key-shown;
+                        key: root.state.new-remote-key;
+                        copy-label: root.labels.mcp-copy-remote-key;
+                        copy(text) => { root.copy(text); }
+                    }
+                }
+                Heading { text: root.labels.mcp-activity; }
+                if root.activity.length == 0: Note { text: root.labels.mcp-no-activity; }
+                for line in root.activity: Note { text: line; }
+            }
+        }
+    }
+}

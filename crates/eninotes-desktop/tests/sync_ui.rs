@@ -1,12 +1,10 @@
 mod common;
 
-use std::{
-    sync::{Arc, Mutex, atomic::Ordering},
-    time::Duration,
-};
+use std::{sync::atomic::Ordering, time::Duration};
 
 use common::{
     TestStore,
+    sync_fake::{Fake, two_devices},
     ui::{UiTest, commands, request_close, start, start_with},
 };
 use eframe::egui::{Key, Modifiers, ViewportCommand, ViewportId};
@@ -14,115 +12,9 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use eninotes_desktop::{
     store::{Settled, Store},
     strings,
-    sync::{DeviceRequest, McpError, SignIn, SignInError, SyncService},
+    sync::{DeviceRequest, SignInError},
 };
-use eninotes_proto::DeviceInfo;
 use eninotes_sync::{Failure, Status};
-
-#[derive(Default)]
-struct Shared {
-    status: Option<Status>,
-    signed_in: bool,
-    sync_now: usize,
-    local_changes: usize,
-    focused: usize,
-    /// How long each flush was allowed to take.
-    flushes: Vec<Duration>,
-    sign_ins: Vec<SignIn>,
-    sign_in_error: Option<fn() -> SignInError>,
-    /// The outcome of the attempt that was started, until it is polled.
-    pending: Option<Result<(), SignInError>>,
-    /// While set, the attempt is still going.
-    hold: bool,
-    signed_out: usize,
-    updates: bool,
-    downloading: Option<usize>,
-    devices: Vec<DeviceInfo>,
-    device_requests: Vec<DeviceRequest>,
-    device_answer: bool,
-}
-
-#[derive(Clone, Default)]
-struct Fake(Arc<Mutex<Shared>>);
-
-impl Fake {
-    fn signed_in(status: Status) -> Self {
-        let fake = Self::default();
-        {
-            let mut shared = fake.0.lock().unwrap();
-            shared.signed_in = true;
-            shared.status = Some(status);
-        }
-        fake
-    }
-
-    fn with<T>(&self, read: impl FnOnce(&mut Shared) -> T) -> T {
-        read(&mut self.0.lock().unwrap())
-    }
-}
-
-impl SyncService for Fake {
-    fn status(&self) -> Status {
-        self.with(|s| s.status.clone().unwrap_or(Status::Synced))
-    }
-    fn is_signed_in(&self) -> bool {
-        self.with(|s| s.signed_in)
-    }
-    fn sync_now(&self) {
-        self.with(|s| s.sync_now += 1);
-    }
-    fn local_change(&self) {
-        self.with(|s| s.local_changes += 1);
-    }
-    fn window_focused(&self) {
-        self.with(|s| s.focused += 1);
-    }
-    fn flush(&self, wait: Duration) {
-        self.with(|s| s.flushes.push(wait));
-    }
-    fn sign_in(&mut self, request: &SignIn) {
-        self.with(|s| {
-            s.sign_ins.push(request.clone());
-            s.pending = Some(match s.sign_in_error {
-                Some(error) => Err(error()),
-                None => Ok(()),
-            });
-        });
-    }
-    fn poll_sign_in(&mut self) -> Option<Result<(), SignInError>> {
-        self.with(|s| {
-            if s.hold {
-                return None;
-            }
-            let outcome = s.pending.take();
-            if matches!(outcome, Some(Ok(()))) {
-                s.signed_in = true;
-            }
-            outcome
-        })
-    }
-    fn sign_out(&mut self) {
-        self.with(|s| {
-            s.signed_in = false;
-            s.signed_out += 1;
-        });
-    }
-    fn take_updates(&self) -> bool {
-        self.with(|s| std::mem::take(&mut s.updates))
-    }
-    fn downloading(&self) -> Option<usize> {
-        self.with(|s| s.downloading)
-    }
-    fn devices(&mut self, request: DeviceRequest) {
-        self.with(|s| {
-            s.device_requests.push(request);
-            s.device_answer = true;
-        });
-    }
-    fn poll_devices(&mut self) -> Option<Result<Vec<DeviceInfo>, McpError>> {
-        self.with(|s| std::mem::take(&mut s.device_answer).then(|| Ok(s.devices.clone())))
-    }
-}
 
 fn app_with(fake: &Fake) -> UiTest {
     app_on(TestStore::new(), fake)
@@ -688,25 +580,6 @@ fn reordering_tells_the_sync_to_follow() {
     ui.run();
 
     assert!(fake.with(|s| s.local_changes) > before);
-}
-
-fn two_devices() -> Fake {
-    let fake = Fake::signed_in(Status::Synced);
-    let device = |id: &str, name: &str, current| DeviceInfo {
-        id: id.into(),
-        name: name.into(),
-        created_at: 1_790_000_000,
-        last_seen_at: 1_790_000_000,
-        revoked: false,
-        current,
-    };
-    fake.with(|s| {
-        s.devices = vec![
-            device("a", "Sobremesa", true),
-            device("b", "Portátil", false),
-        ]
-    });
-    fake
 }
 
 #[test]
